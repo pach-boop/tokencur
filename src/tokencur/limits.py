@@ -117,6 +117,7 @@ class Window:
     estimated: bool  # bounds inferred from call times, not from a logged reset
     meter_percent: float | None = None  # Claude Code's meter, when read here
     meter_at: datetime | None = None  # when it was read
+    meter_since: float = 0.0  # usage value logged since then (five hours)
     meter_limit: float | None = None  # the limit's usage value it implies
     meter_base: float = 0.0  # the meter's percent before any usage logged here
     meter_readings: int = 0  # readings behind meter_limit: 1, or a line's points
@@ -259,16 +260,21 @@ def limits(
     plan_now = _plan_at(plans, now.astimezone(tz).date())
     plan_start = _plan_start(plans, now.astimezone(tz).date())
     meter = _meter_now(readings, now, plan_start, tz)
-    weekly_resets = [
-        moment
-        for r in readings
-        if r.kind == "seven_day" and (moment := parse_timestamp(r.resets_at))
-    ]
+    weekly_resets, five_hour_resets = (
+        [
+            moment
+            for r in readings
+            if r.kind == kind and (moment := parse_timestamp(r.resets_at))
+        ]
+        for kind in ("seven_day", "five_hour")
+    )
     current = {
         "seven_day": _week(
             ceilings, timeline, now, meter.get("seven_day"), weekly_resets
         ),
-        "five_hour": _five_hours(ceilings, timeline, now, meter.get("five_hour")),
+        "five_hour": _five_hours(
+            ceilings, timeline, now, meter.get("five_hour"), five_hour_resets
+        ),
     }
     current = {
         kind: _with_meter(window, meter.get(kind), timeline)
@@ -276,7 +282,9 @@ def limits(
     }
     if (five := current["five_hour"]) is not None:
         current["five_hour"] = replace(
-            five, own_limit_value=own_timeline.value(five.start, now)
+            five,
+            own_limit_value=own_timeline.value(five.start, now),
+            meter_since=timeline.value(five.meter_at or now, now),
         )
     mix = None
     if own_limits:
@@ -629,24 +637,30 @@ def _five_hours(
     timeline: _Timeline,
     now: datetime,
     meter: _Meter | None = None,
+    readings: Sequence[datetime] = (),
 ) -> Window | None:
     """The five-hour window ``now`` is in, if one is open. A window opens
     with the first call after the previous one closed, rounded down to ten
     minutes, and lasts five hours. A logged reset fixes where a window
-    ends, and so does a meter reading taken in it; past them, windows are
-    rebuilt from call times."""
+    ends, and so does a meter reading taken in it; past the latest of them,
+    a hit's or a reading's (``readings``, their resets), windows are rebuilt
+    from call times. Without one they are rebuilt from two days back, and
+    with calls around the clock where they fall depends on that point, so
+    the open window moves from one run to the next."""
     span = WINDOWS["five_hour"]
-    latest = max((c.resets_at for c in ceilings if c.kind == "five_hour"), default=None)
-    if latest is not None and now < latest:
-        start = latest - span
+    hits = [c.resets_at for c in ceilings if c.kind == "five_hour"]
+    blocking = max(hits, default=None)
+    if blocking is not None and now < blocking:
+        start = blocking - span
         return Window(
-            "five_hour", start, latest, timeline.value(start, now), True, False
+            "five_hour", start, blocking, timeline.value(start, now), True, False
         )
     if meter is not None:
         start = meter.resets - span
         return Window(
             "five_hour", start, meter.resets, timeline.value(start, now), False, False
         )
+    latest = max([*hits, *(r for r in readings if r <= now)], default=None)
     since, end = now - _LOOKBACK, None
     if latest is not None and latest >= since:
         since = end = latest
@@ -760,6 +774,24 @@ def _lowest_by_mix(result: Limits) -> float | None:
     return lowest / (1 + (mix.factor - 1) * _own_share(window))
 
 
+def _carried(window: Window, ceiling: float | None) -> float | None:
+    """The percent of a five-hour reading too low to tell what the whole
+    limit is worth, carried on to now: the percent read, plus the usage
+    value logged since in points of ``ceiling`` (the lowest ceiling at the
+    window's model mix, else in dollars alone). The meter read 78% with
+    $129.86 used on 2026-11-28, $1.66 a point, and the lowest ceiling at
+    that window's mix was $168: $1.68 a point. None when the window has no
+    such reading, or there is no ceiling."""
+    if (
+        window.kind != "five_hour"
+        or window.meter_percent is None
+        or window.meter_limit is not None
+        or not ceiling
+    ):
+        return None
+    return window.meter_percent + 100 * window.meter_since / ceiling
+
+
 @dataclass(frozen=True)
 class Projection:
     """Where the last seven days' pace takes the week, against one limit."""
@@ -803,8 +835,12 @@ def as_dict(result: Limits) -> dict:
 
     Times are UTC ISO 8601. ``percent`` is the share of the limit used:
     by Claude Code's meter when it says what the whole limit is worth
-    (``"meter"``), the meter's own reading when it was too low to say
-    (``"meter_reading"``), else, for five hours, against the lowest ceiling
+    (``"meter"``); for five hours, when the reading was too low to say, that
+    reading plus the usage value logged since against the lowest ceiling at
+    the window's model mix (``"meter_reading_and_lowest_ceiling_by_mix"``)
+    or in dollars alone (``"meter_reading_and_lowest_ceiling"``); the
+    meter's own reading when there is no ceiling to carry it on
+    (``"meter_reading"``); else, for five hours, against the lowest ceiling
     at the window's model mix (``"lowest_ceiling_by_mix"``, ADR 0022), else
     against the lowest ceiling seen on this plan (``"lowest_ceiling"``);
     null when there is nothing to set it against. ``lowest_ceiling`` stays
@@ -835,6 +871,11 @@ def as_dict(result: Limits) -> dict:
     ) -> dict:
         if (share := meter_share(current)) is not None:
             percent, reference = 100 * share, "meter"
+        elif (carried := _carried(current, by_mix or lowest)) is not None:
+            percent = carried
+            reference = "meter_reading_and_" + (
+                "lowest_ceiling_by_mix" if by_mix else "lowest_ceiling"
+            )
         elif current.meter_percent is not None:
             percent, reference = current.meter_percent, "meter_reading"
         elif by_mix:
@@ -929,6 +970,13 @@ def _section(result: Limits, kind: str, at) -> list[str]:
         if (by_meter := meter_share(window)) is not None:
             read = _read(window, at)
             share = f" = {by_meter:.0%} of the limit by Claude Code's meter ({read})"
+        elif (carried := _carried(window, by_mix or lowest)) is not None:
+            against = "at this window's model mix" if by_mix else "hit"
+            share = (
+                f" = {carried / 100:.0%} of the limit (the meter's last reading, "
+                f"then ${window.meter_since:,.2f} more against the lowest ceiling "
+                f"{against})"
+            )
         elif window.meter_percent is not None:
             share = ""
         elif by_mix:

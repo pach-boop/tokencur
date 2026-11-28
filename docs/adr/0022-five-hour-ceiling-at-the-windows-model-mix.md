@@ -84,3 +84,49 @@ watcher that warns at 85% warned at about 45%.
 - The meter counts usage these logs do not hold, which the fit absorbs as
   it does in ADR 0015: on a machine that is not the only one using the
   subscription, both the limit and the factor read with that noise.
+
+## Update 2026-11-28: the five-hour window between readings
+
+### Context
+
+On 2026-11-28 the five-hour figure went wrong twice, both times outside the
+window of a fresh reading.
+
+- **The rebuilt window moved.** Past a logged reset, windows are rebuilt
+  from call times (ADR 0014), starting two days back. Only a limit hit's
+  reset anchored that chain. With agents calling around the clock it never
+  breaks, so where it falls depends on where that two-day point lands, and
+  the open window moved from one run to the next: the morning's window
+  read 05:10, then 05:30, then 05:50 Mexico City time, while the meter had
+  put its start at 05:10. At 13:02 the meter's own window had closed at
+  13:00, and tokencur put the open one at 10:10-15:10, $24.07 = 14% of the
+  lowest ceiling at the mix, when it had opened at 13:00 with $1.04.
+- **A low reading stood still.** Under 10% a reading implies no limit
+  (ADR 0015), so the window showed the reading itself as its share
+  (`meter_reading`): 6% at 13:17, and still 6% as the usage went on.
+
+### Decision
+
+- **A past reading's reset anchors the windows rebuilt after it,** as a
+  hit's reset does: the chain starts at the latest reset on record up to
+  now, from a hit or a reading. Readings come far more often than hits, so
+  the chain is rarely more than one window from an anchor.
+- **A five-hour reading too low to tell goes on from the reading:** the
+  percent read, plus the usage value logged since, in points of the lowest
+  ceiling at the window's mix (or in dollars alone, without a mix). On
+  2026-11-28 the meter read 78% with $129.86 used, $1.66 a point; the
+  lowest ceiling at that window's mix was $168.07, $1.68 a point.
+  `percent_of` gains `meter_reading_and_lowest_ceiling_by_mix` and
+  `meter_reading_and_lowest_ceiling`; `meter_reading` stays for a window
+  with no ceiling. The week is left as it is.
+
+### Consequences
+
+- On a copy of the ledger as it stood at 13:20 that day, the window at 13:02
+  is 13:00-18:00 with $1.04 (it was 10:10-15:10, 14%), the one at 08:40 is
+  05:10-10:10 (it was 05:50-10:50), and at 13:20 the five hours read 9%:
+  the meter's 6% at 13:17, then $5.18 more against $168.07.
+- A limit reset early by hand still goes unseen until the next reading: the
+  full reset of 08:06 that day restarted the five hours at 08:00, and the
+  rebuilt windows kept to the 05:10 chain (05:10-10:10, then 10:10-15:10)
+  until the meter was read at 10:58.

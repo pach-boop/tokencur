@@ -19,6 +19,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   reading: the reset moves the meter, not its scale. The view says where
   the week starts and which line it follows, and `limits --json` adds
   `reset_early` to each window and `carried_line` to its meter.
+- **The five-hour window no longer moves between runs** (ADR 0022). Past a
+  limit hit, windows were rebuilt from call times starting two days back,
+  and with calls around the clock where they fell depended on that point:
+  on 2026-11-28 at 13:02 the open window read 10:10-15:10, 14%, when the
+  meter's had closed at 13:00 and the next held $1.04. A past meter
+  reading's reset now anchors the rebuilt windows, as a hit's does.
+- **A low five-hour reading goes on with the usage after it** (ADR 0022).
+  Under 10% a reading implies no limit, so the window showed it as read
+  (6%) however much came after. It now adds the usage value logged since,
+  against the lowest ceiling at the window's mix, and `limits --json` gives
+  `percent_of` as `meter_reading_and_lowest_ceiling_by_mix` (or
+  `meter_reading_and_lowest_ceiling` without a mix).
 
 ## [0.16.0] - 2026-11-26
 
