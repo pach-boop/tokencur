@@ -420,7 +420,8 @@ def _meter_now(
                 and (plan_start is None or m.at.astimezone(tz).date() >= plan_start)
             )
         )
-        since, before = None, ()
+        since: datetime | None = None
+        before: tuple[tuple[datetime, float], ...] = ()
         if kind.split(":", 1)[0] == "seven_day":
             points, before, since = _since_reset(points)
         latest[kind] = replace(last, points=points, since=since, before=before)
