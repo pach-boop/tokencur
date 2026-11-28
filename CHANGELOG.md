@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-11-28
+
 ### Fixed
 
 - **A week reset early starts again at the drop** (ADR 0015). When the
