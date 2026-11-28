@@ -197,6 +197,52 @@ def test_a_reading_from_a_closed_window_is_not_current():
     assert result.current["five_hour"].meter_percent is None
 
 
+#: a call every ten minutes around the clock, as several agents make them
+AROUND_THE_CLOCK = [
+    _call(f"2026-10-{day}T{hour:02d}:{minute:02d}:00", 1.0)
+    for day in (12, 13, 14)
+    for hour in range(24)
+    for minute in range(5, 60, 10)
+]
+
+
+@pytest.mark.parametrize(
+    ("now", "start", "end"),
+    [
+        # the window the reading was in closed at 13:00: the next opens there
+        ("2026-10-14T13:06", "2026-10-14T13:00", "2026-10-14T18:00"),
+        # and the one after it, five hours on
+        ("2026-10-14T18:30", "2026-10-14T18:00", "2026-10-14T23:00"),
+    ],
+)
+def test_a_past_reading_anchors_the_windows_rebuilt_after_it(now, start, end):
+    # on 2026-11-28 the meter read 78% at 10:58 with its window ending at
+    # 13:00, and at 13:02 the window rebuilt from two days back was 10:10-15:10
+    past = _reading(
+        "five_hour", 78.0, at="2026-10-14T10:58:00Z", resets="2026-10-14T13:00:00Z"
+    )
+
+    result = limits.limits(AROUND_THE_CLOCK, [], None, _t(now), readings=[past])
+
+    window = result.current["five_hour"]
+    assert (window.start, window.end, window.estimated) == (_t(start), _t(end), True)
+    assert window.meter_percent is None
+
+
+@pytest.mark.parametrize(
+    ("now", "start"),
+    [
+        ("2026-10-14T13:02", "2026-10-14T10:00"),
+        ("2026-10-14T13:06", "2026-10-14T10:10"),
+    ],
+)
+def test_without_an_anchor_the_rebuilt_window_moves_with_the_clock(now, start):
+    # rebuilt from two days back, where the chain falls depends on that point
+    result = limits.limits(AROUND_THE_CLOCK, [], None, _t(now))
+
+    assert result.current["five_hour"].start == _t(start)
+
+
 def test_the_latest_reading_in_the_window_wins():
     readings = [
         _reading("five_hour", 23.0, at="2026-10-14T23:00:00Z"),

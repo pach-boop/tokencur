@@ -191,6 +191,41 @@ def test_without_a_mix_a_current_reading_compares_in_dollars_alone():
     assert "; by the lowest ceiling hit ($70.00) it would read 50%" in out
 
 
+#: the window resets at 14:00, the meter read 5% with $5 used, and $20
+#: more came after it
+LOW = _reading("five_hour", 5.0, "2026-11-20T10:00:00", "2026-11-20T14:00:00")
+AROUND_LOW = [_call("2026-11-20T09:30:00", 5.0), _call("2026-11-20T11:00:00", 20.0)]
+
+
+def test_a_low_reading_goes_on_by_the_ceiling_at_the_mix():
+    result = _limits(AROUND_LOW, [*READINGS, LOW])
+
+    five = limits.as_dict(result)["windows"]["five_hour"]
+
+    # 5% read, then $20 against the $100 the lowest ceiling is worth in Opus
+    assert (five["percent"], five["percent_of"]) == (
+        25.0,
+        "meter_reading_and_lowest_ceiling_by_mix",
+    )
+    assert five["meter"]["percent"] == 5.0
+    assert (
+        "5 hours: $25.00 = 25% of the limit (the meter's last reading, then "
+        "$20.00 more against the lowest ceiling at this window's model mix)"
+    ) in limits.render(result, tz=UTC)
+
+
+def test_without_a_mix_a_low_reading_goes_on_in_dollars_alone():
+    readings = [r for r in READINGS if r.kind == "five_hour"]
+
+    result = _limits(AROUND_LOW, [*readings, LOW])
+
+    five = limits.as_dict(result)["windows"]["five_hour"]
+    # 5% read, then $20 against the $70 hit
+    assert five["percent"] == pytest.approx(5 + 100 * 20 / 70, abs=0.05)
+    assert five["percent_of"] == "meter_reading_and_lowest_ceiling"
+    assert "more against the lowest ceiling hit)" in limits.render(result, tz=UTC)
+
+
 def test_readings_from_before_the_plan_are_left_out_of_the_fit():
     plans = {"plans": {"Claude Code": [{"monthly_usd": 100.0, "from": "2026-11-18"}]}}
     old = _reading("five_hour", 90.0, "2026-11-17T02:00:00", "2026-11-17T06:00:00")

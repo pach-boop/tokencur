@@ -422,7 +422,9 @@ week: $111.07 = 10% of the lowest ceiling since Wed 2026-10-14 05:00 CST; resets
 
 `tokencur limits --json` prints the same figures for scripts: per window the
 usage value, the share of the limit and what it was measured against
-(`meter`, `meter_reading`, `lowest_ceiling_by_mix` or `lowest_ceiling`), the
+(`meter`; for a five-hour reading too low to tell,
+`meter_reading_and_lowest_ceiling_by_mix` or `meter_reading_and_lowest_ceiling`;
+`meter_reading`, `lowest_ceiling_by_mix` or `lowest_ceiling`), the
 reset, for five hours the model `mix` when one is fit, and for the week when
 its pace reaches the limit and, under `models`, each model's own weekly limit
 with the same figures. The status line and hooks in
