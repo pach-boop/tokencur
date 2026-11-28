@@ -342,6 +342,88 @@ def test_a_line_that_falls_is_no_line():
     assert result.current["seven_day"].meter_readings == 1
 
 
+#: the week to 2026-12-02 as the meter read it: thirteen readings from 12%
+#: to 94%, a full reset on 2026-11-28 near 14:06 UTC, then 11%; the reset
+#: left ``resets_at`` where it was
+RESET_WEEK = "2026-12-02T11:00:00Z"
+RESET_READINGS = [
+    ("2026-11-25T16:41:39", 12.0, 20.0),
+    ("2026-11-25T17:40:19", 14.0, 23.0),
+    ("2026-11-25T18:59:48", 22.0, 40.0),
+    ("2026-11-25T22:23:33", 26.0, 46.0),
+    ("2026-11-26T02:17:20", 34.0, 50.0),
+    ("2026-11-26T03:31:11", 38.0, 50.0),
+    ("2026-11-26T04:14:02", 40.0, 50.0),
+    ("2026-11-26T18:47:56", 53.0, 51.0),
+    ("2026-11-26T21:36:42", 60.0, 51.0),
+    ("2026-11-27T00:22:40", 62.0, 51.0),
+    ("2026-11-27T22:31:08", 89.0, 51.0),
+    ("2026-11-28T02:34:05", 92.0, 51.0),
+    ("2026-11-28T09:23:23", 94.0, 51.0),
+    ("2026-11-28T16:58:14", 11.0, 0.0),
+]
+
+
+def _reset_week():
+    readings, calls, before = [], [], 0.0
+    for at, week, _fable in RESET_READINGS[:-1]:
+        calls.append(_call(at.replace(at[-5:], "00:00"), (week - before) * 13.5))
+        before = week
+    calls += [_call("2026-11-28T12:00:00", 50.0), _call("2026-11-28T15:00:00", 125.0)]
+    for at, week, fable in RESET_READINGS:
+        readings.append(_reading("seven_day", week, at=f"{at}Z", resets=RESET_WEEK))
+        readings.append(
+            _reading("seven_day:Fable", fable, at=f"{at}Z", resets=RESET_WEEK)
+        )
+    return calls, readings
+
+
+def test_a_drop_in_the_meter_starts_the_week_again():
+    calls, readings = _reset_week()
+    result = limits.limits(
+        calls, [], None, _t("2026-11-28T17:00:00"), readings=readings
+    )
+
+    window = result.current["seven_day"]
+    assert window.reset_early
+    assert window.start == _t("2026-11-28T09:23:23")  # the last reading at 94%
+    assert window.value == pytest.approx(175.0)  # from then on, an upper bound
+    assert window.meter_readings == 1
+    assert window.meter_limit == pytest.approx(175.0 / 0.11)
+    assert limits.meter_share(window) == pytest.approx(0.11)  # not 79%
+    out = limits.render(result, tz=UTC)
+    assert "= 11% of the limit by Claude Code's meter (11% at" in out
+    assert "before the limit was reset early" in out
+    assert limits.as_dict(result)["windows"]["seven_day"]["reset_early"] is True
+
+
+def test_a_drop_in_a_models_meter_starts_its_week_again():
+    calls, readings = _reset_week()
+    result = limits.limits(
+        calls, [], None, _t("2026-11-28T17:00:00"), readings=readings
+    )
+
+    fable = result.models["Fable"]
+    assert fable.reset_early and fable.meter_limit is None  # 0%: nothing to tell
+    assert "Fable has a weekly limit of its own: Claude Code's meter read 0%" in (
+        limits.render(result, tz=UTC)
+    )
+
+
+def test_a_rounding_dip_is_no_reset():
+    calls, readings = _reset_week()
+    dip = [r for r in readings if r.percent != 11.0 and r.kind == "seven_day"]
+    dip.append(
+        _reading("seven_day", 91.0, at="2026-11-28T16:58:14Z", resets=RESET_WEEK)
+    )
+    result = limits.limits(calls, [], None, _t("2026-11-28T17:00:00"), readings=dip)
+
+    window = result.current["seven_day"]
+    assert not window.reset_early
+    assert window.start == _t(RESET_WEEK.rstrip("Z")) - limits.WINDOWS["seven_day"]
+    assert window.meter_readings == 14
+
+
 def test_limits_reads_and_keeps_the_meter(tmp_path, monkeypatch, capsys):
     root = tmp_path / "projects"
     root.mkdir()

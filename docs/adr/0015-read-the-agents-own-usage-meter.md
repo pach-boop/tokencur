@@ -135,3 +135,37 @@ Consequences:
   longer depend on the mix. One week of readings is too little to fit
   that, so tokencur shows the two limits and leaves the week's line as it
   is.
+
+## Update 2026-11-28: a drop in the meter is an early reset
+
+On 2026-11-28 near 08:06 CST the plan's weekly limit was reset in full,
+three and a half days early. The meter read 94% at 03:23 and 11% at 10:58,
+and `resets_at` stayed on 2026-12-02 05:00 for the week and for Fable's
+limit. The week's line then ran through the thirteen readings from 12% to
+94% and the new 11%, against the usage value since 2026-11-25 05:00. It put
+the week at 79% (108% in the hooks before the new reading was taken), and
+Fable at 51% when its meter read 0%.
+
+- Within one weekly window the meter only rises, give or take rounding. A
+  reading 5 points or more under the one before it, with the same reset,
+  means the limit was reset early. This applies to the week and to every
+  `seven_day:<model>` limit; the five hours are not read this way.
+- The window then starts at the last reading before the drop. The reset
+  came somewhere between that reading and the next, so the usage value
+  counted from there is an upper bound. The line and the share use only
+  the readings from the drop on, by the rules above.
+- The view says where the week starts ("the meter's last reading before the
+  limit was reset early"), and `--json` gives `reset_early` per window.
+
+Consequences:
+
+- Right after a reset the share matches the meter (11%, not 79%).
+- Until the line has three readings again, a single reading sets the whole
+  limit, and the usage from the last high reading to the reset makes it
+  look larger. On 2026-11-28 that was $1,594, while the week's line
+  before the reset took $13.49 a point, $1,349 for a hundred. With three readings, a line spread over 20
+  points or more takes that extra usage into its base, so it no longer
+  moves the limit.
+- Not done: carrying the line's value per point across the reset, or an
+  exact reset time in `subscriptions.json`. The drop alone is enough to
+  stop the false reading.

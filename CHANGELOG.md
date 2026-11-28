@@ -5,6 +5,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+### Fixed
+
+- **A week reset early starts again at the drop** (ADR 0015). When the
+  meter falls 5 points or more with the same reset, as when a full reset on
+  2026-11-28 took the week from 94% to 11% and kept `resets_at` on
+  2026-12-02, the week, and any model's own weekly limit, now counts from
+  the last reading before the drop, and the line uses only the readings from
+  the drop on. Before, one line ran through both sides of the reset and put
+  the week at 79% (108% in the hooks) and Fable at 51%, when the meter read
+  11% and 0%. The view says where the week starts, and `limits --json`
+  adds `reset_early` to each window.
+
 ## [0.16.0] - 2026-11-26
 
 ### Changed

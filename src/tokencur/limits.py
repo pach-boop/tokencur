@@ -76,6 +76,12 @@ _SAME_RESET = timedelta(minutes=2)
 #: whole-percent rounding tilts it.
 _LINE_READINGS = 3
 _LINE_SPREAD = 20.0
+#: Within one week the meter only rises, give or take rounding. A reading
+#: this many points under the one before it, with the same reset, means the
+#: limit was reset early: on 2026-11-28 a full reset took the week from 94%
+#: to 11% and left ``resets_at`` on 2026-12-02, so one line through both put
+#: it at 79%. The week then counts from the last reading before the drop.
+_RESET_DROP = 5.0
 #: A model with a weekly limit of its own drew about twice as much of the
 #: five-hour limit per dollar: in November 2026 the limit was hit at $87 to
 #: $105 with 62-94% Fable, and the meter put it at $163 to $194 with Opus
@@ -115,6 +121,7 @@ class Window:
     meter_base: float = 0.0  # the meter's percent before any usage logged here
     meter_readings: int = 0  # readings behind meter_limit: 1, or a line's points
     own_limit_value: float = 0.0  # of ``value``, models with a limit of their own
+    reset_early: bool = False  # starts at the meter's last reading before a reset
 
 
 @dataclass(frozen=True)
@@ -321,7 +328,7 @@ def _model_week(
     """The open week of one model's own limit, valued by its calls only."""
     name = kind.split(":", 1)[1]
     timeline = _Timeline([r for r in records if of_model(name, r.model)])
-    start = meter.resets - WINDOWS["seven_day"]
+    start = meter.since or meter.resets - WINDOWS["seven_day"]
     window = Window(
         kind,
         start,
@@ -329,6 +336,7 @@ def _model_week(
         timeline.value(start, now),
         blocked=meter.percent >= 100,
         estimated=False,
+        reset_early=meter.since is not None,
     )
     return _with_meter(window, meter, timeline) or window
 
@@ -370,6 +378,9 @@ class _Meter:
     resets: datetime
     #: every reading of this window on the plan in force, as (when, percent)
     points: tuple[tuple[datetime, float], ...] = ()
+    #: the last reading before the meter dropped: the limit was reset early,
+    #: somewhere between it and the next reading (only weekly limits)
+    since: datetime | None = None
 
 
 def _meter_now(
@@ -406,8 +417,24 @@ def _meter_now(
                 and (plan_start is None or m.at.astimezone(tz).date() >= plan_start)
             )
         )
-        latest[kind] = replace(last, points=points)
+        since = None
+        if kind.split(":", 1)[0] == "seven_day":
+            points, since = _since_reset(points)
+        latest[kind] = replace(last, points=points, since=since)
     return latest
+
+
+def _since_reset(
+    points: tuple[tuple[datetime, float], ...],
+) -> tuple[tuple[tuple[datetime, float], ...], datetime | None]:
+    """``points`` (when, percent, in time order) from the meter's last early
+    reset on, and the reading just before it; all of them and None when the
+    meter never dropped ``_RESET_DROP`` points or more."""
+    since, first = None, 0
+    for i in range(1, len(points)):
+        if points[i][1] <= points[i - 1][1] - _RESET_DROP:
+            since, first = points[i - 1][0], i
+    return points[first:], since
 
 
 def _with_meter(
@@ -547,9 +574,15 @@ def _week(
     week = WINDOWS["seven_day"]
     blocking = max(hits, default=None)
     if meter is not None and (blocking is None or now >= blocking):
-        start = meter.resets - week
+        start = meter.since or meter.resets - week
         return Window(
-            "seven_day", start, meter.resets, timeline.value(start, now), False, False
+            "seven_day",
+            start,
+            meter.resets,
+            timeline.value(start, now),
+            False,
+            False,
+            reset_early=meter.since is not None,
         )
     resets = [*hits, *(r for r in readings if r <= now)]  # past weeks' ends
     if not resets:
@@ -751,7 +784,9 @@ def as_dict(result: Limits) -> dict:
     the models with a weekly limit of their own and what that ceiling is
     worth at the window's mix. Such a model has the same figures as the
     week under the week's ``models``, keyed by the model's name in the
-    meter and valued by that model's calls only."""
+    meter and valued by that model's calls only. ``reset_early`` says a
+    weekly window starts at the meter's last reading before its limit was
+    reset early (ADR 0015)."""
 
     by_mix = _lowest_by_mix(result)
 
@@ -801,6 +836,7 @@ def as_dict(result: Limits) -> dict:
             "percent_of": reference,
             "blocked": current.blocked,
             "estimated": current.estimated,
+            "reset_early": current.reset_early,
             "meter": meter,
             "lowest_ceiling": None if lowest is None else round(lowest, 2),
         }
@@ -859,6 +895,8 @@ def _section(result: Limits, kind: str, at) -> list[str]:
     else:
         state = "limit reached, requests wait until" if window.blocked else "resets"
         how = " (window inferred from call times)" if window.estimated else ""
+        if window.reset_early:
+            how = " (the meter's last reading before the limit was reset early)"
         if (by_meter := meter_share(window)) is not None:
             read = f"{window.meter_percent:.0f}% at {at(window.meter_at)}"
             if window.meter_readings > 1:
