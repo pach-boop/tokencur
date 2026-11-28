@@ -238,6 +238,7 @@ def test_the_json_takes_the_percent_from_the_meter():
         "limit": 1000.0,
         "base_percent": 0.0,
         "readings": 1,
+        "carried_line": False,
     }
     assert seven["projection"]["limit_from"] == "meter"
 
@@ -388,13 +389,47 @@ def test_a_drop_in_the_meter_starts_the_week_again():
     assert window.reset_early
     assert window.start == _t("2026-11-28T09:23:23")  # the last reading at 94%
     assert window.value == pytest.approx(175.0)  # from then on, an upper bound
-    assert window.meter_readings == 1
-    assert window.meter_limit == pytest.approx(175.0 / 0.11)
     assert limits.meter_share(window) == pytest.approx(0.11)  # not 79%
     out = limits.render(result, tz=UTC)
     assert "= 11% of the limit by Claude Code's meter (11% at" in out
     assert "before the limit was reset early" in out
     assert limits.as_dict(result)["windows"]["seven_day"]["reset_early"] is True
+
+
+def test_after_a_reset_the_old_line_keeps_the_value_per_point():
+    """The reset moves the meter, not its scale: until the readings since
+    make a line, a point is still worth $13.50, from the latest reading on."""
+    calls, readings = _reset_week()
+    calls.append(_call("2026-11-28T16:59:00", 13.5))
+    result = limits.limits(
+        calls, [], None, _t("2026-11-28T17:00:00"), readings=readings
+    )
+
+    window = result.current["seven_day"]
+    assert window.meter_carried and window.meter_readings == 13
+    assert limits.meter_share(window) == pytest.approx(0.12)  # 11% and one point
+    assert window.meter_limit - window.value == pytest.approx(88 * 13.5)
+    out = limits.render(result, tz=UTC)
+    assert "on the line of the 13 readings before the reset" in out
+    assert "(a point per $13.50, as on the line before the reset)" in out
+    meter = limits.as_dict(result)["windows"]["seven_day"]["meter"]
+    assert meter["carried_line"] is True
+
+
+def test_readings_after_a_reset_make_their_own_line():
+    calls, readings = _reset_week()
+    calls += [_call("2026-11-29T12:00:00", 150.0), _call("2026-11-30T12:00:00", 150.0)]
+    readings += [
+        _reading("seven_day", 22.0, at="2026-11-29T13:00:00Z", resets=RESET_WEEK),
+        _reading("seven_day", 33.0, at="2026-11-30T13:00:00Z", resets=RESET_WEEK),
+    ]
+    result = limits.limits(
+        calls, [], None, _t("2026-11-30T14:00:00"), readings=readings
+    )
+
+    window = result.current["seven_day"]
+    assert not window.meter_carried and window.meter_readings == 3
+    assert window.start == _t("2026-11-28T09:23:23")
 
 
 def test_a_drop_in_a_models_meter_starts_its_week_again():

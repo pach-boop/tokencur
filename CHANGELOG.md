@@ -14,8 +14,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   the last reading before the drop, and the line uses only the readings from
   the drop on. Before, one line ran through both sides of the reset and put
   the week at 79% (108% in the hooks) and Fable at 51%, when the meter read
-  11% and 0%. The view says where the week starts, and `limits --json`
-  adds `reset_early` to each window.
+  11% and 0%. Until the readings since the reset make a line of their own,
+  the line before it gives the value per point, anchored at the latest
+  reading: the reset moves the meter, not its scale. The view says where
+  the week starts and which line it follows, and `limits --json` adds
+  `reset_early` to each window and `carried_line` to its meter.
 
 ## [0.16.0] - 2026-11-26
 
