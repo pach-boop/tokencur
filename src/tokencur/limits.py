@@ -122,6 +122,7 @@ class Window:
     meter_readings: int = 0  # readings behind meter_limit: 1, or a line's points
     own_limit_value: float = 0.0  # of ``value``, models with a limit of their own
     reset_early: bool = False  # starts at the meter's last reading before a reset
+    meter_carried: bool = False  # value per point from the line before that reset
 
 
 @dataclass(frozen=True)
@@ -381,6 +382,8 @@ class _Meter:
     #: the last reading before the meter dropped: the limit was reset early,
     #: somewhere between it and the next reading (only weekly limits)
     since: datetime | None = None
+    #: the readings before that drop, back to any earlier one
+    before: tuple[tuple[datetime, float], ...] = ()
 
 
 def _meter_now(
@@ -417,44 +420,67 @@ def _meter_now(
                 and (plan_start is None or m.at.astimezone(tz).date() >= plan_start)
             )
         )
-        since = None
+        since, before = None, ()
         if kind.split(":", 1)[0] == "seven_day":
-            points, since = _since_reset(points)
-        latest[kind] = replace(last, points=points, since=since)
+            points, before, since = _since_reset(points)
+        latest[kind] = replace(last, points=points, since=since, before=before)
     return latest
 
 
 def _since_reset(
     points: tuple[tuple[datetime, float], ...],
-) -> tuple[tuple[tuple[datetime, float], ...], datetime | None]:
+) -> tuple[
+    tuple[tuple[datetime, float], ...],
+    tuple[tuple[datetime, float], ...],
+    datetime | None,
+]:
     """``points`` (when, percent, in time order) from the meter's last early
-    reset on, and the reading just before it; all of them and None when the
-    meter never dropped ``_RESET_DROP`` points or more."""
-    since, first = None, 0
+    reset on, those before it back to any earlier reset, and the reading
+    just before it; all of them, none and None when the meter never dropped
+    ``_RESET_DROP`` points or more."""
+    since, earlier, first = None, 0, 0
     for i in range(1, len(points)):
         if points[i][1] <= points[i - 1][1] - _RESET_DROP:
-            since, first = points[i - 1][0], i
-    return points[first:], since
+            since, earlier, first = points[i - 1][0], first, i
+    return points[first:], points[earlier:first], since
+
+
+def _measured(
+    points: tuple[tuple[datetime, float], ...], timeline: _Timeline, start: datetime
+) -> list[tuple[float, float]]:
+    """``points`` as (usage value from ``start``, percent), leaving out the
+    readings too low to tell or with almost no usage here."""
+    return [
+        (used, percent)
+        for at, percent in points
+        if percent >= _METER_FLOOR and (used := timeline.value(start, at)) >= _MEASURED
+    ]
 
 
 def _with_meter(
     window: Window | None, meter: _Meter | None, timeline: _Timeline
 ) -> Window | None:
     """``window`` with the meter reading taken in it, and the usage value
-    of the whole limit that reading implies."""
+    of the whole limit that reading implies. After an early reset, until
+    the readings since make a line, the line before it gives the value per
+    point, anchored at the latest reading: the reset moves the meter, not
+    its scale."""
     if window is None or meter is None or abs(window.end - meter.resets) > _SAME_RESET:
         return window
-    measured = [
-        (used, percent)
-        for at, percent in meter.points
-        if percent >= _METER_FLOOR
-        and (used := timeline.value(window.start, at)) >= _MEASURED
-    ]
+    measured = _measured(meter.points, timeline, window.start)
     line = _line(measured)
     used = timeline.value(window.start, meter.at)
+    carried = None
+    if line is None and meter.since is not None:
+        week_start = meter.resets - WINDOWS["seven_day"]
+        carried = _line(_measured(meter.before, timeline, week_start))
     if line is not None:
         base, per_point = line
         limit, count = per_point * (100 - base), len(measured)
+    elif carried is not None:
+        per_point = carried[1]
+        base = meter.percent - used / per_point
+        limit, count = per_point * (100 - base), len(meter.before)
     elif meter.percent >= _METER_FLOOR and used >= _MEASURED:
         base, limit, count = 0.0, used / (meter.percent / 100), 1
     else:
@@ -466,6 +492,7 @@ def _with_meter(
         meter_limit=limit,
         meter_base=base,
         meter_readings=count,
+        meter_carried=carried is not None and line is None,
     )
 
 
@@ -827,6 +854,7 @@ def as_dict(result: Limits) -> dict:
                 ),
                 "base_percent": round(current.meter_base, 2),
                 "readings": current.meter_readings,
+                "carried_line": current.meter_carried,
             }
         return {
             "start": iso(current.start),
@@ -898,11 +926,7 @@ def _section(result: Limits, kind: str, at) -> list[str]:
         if window.reset_early:
             how = " (the meter's last reading before the limit was reset early)"
         if (by_meter := meter_share(window)) is not None:
-            read = f"{window.meter_percent:.0f}% at {at(window.meter_at)}"
-            if window.meter_readings > 1:
-                read = (
-                    f"a line through {window.meter_readings} readings, the last {read}"
-                )
+            read = _read(window, at)
             share = f" = {by_meter:.0%} of the limit by Claude Code's meter ({read})"
         elif window.meter_percent is not None:
             share = ""
@@ -943,9 +967,12 @@ def _section(result: Limits, kind: str, at) -> list[str]:
             )
         else:
             compare = ""
+        per_point = window.meter_limit / (100 - window.meter_base)
         line = (
-            f" (it starts at {window.meter_base:.1f}% and adds a point per "
-            f"${window.meter_limit / (100 - window.meter_base):,.2f})"
+            f" (a point per ${per_point:,.2f}, as on the line before the reset)"
+            if window.meter_carried
+            else f" (it starts at {window.meter_base:.1f}% and adds a point per "
+            f"${per_point:,.2f})"
             if window.meter_readings > 1
             else ""
         )
@@ -991,11 +1018,22 @@ def _section(result: Limits, kind: str, at) -> list[str]:
     return lines
 
 
+def _read(window: Window, at) -> str:
+    """The meter reading behind ``window``'s share, and how it is placed."""
+    read = f"{window.meter_percent:.0f}% at {at(window.meter_at)}"
+    if window.meter_carried:
+        return (
+            f"{read}, on the line of the {window.meter_readings} readings before "
+            "the reset"
+        )
+    if window.meter_readings > 1:
+        return f"a line through {window.meter_readings} readings, the last {read}"
+    return read
+
+
 def _model_line(name: str, window: Window, at) -> str:
     """One model's own weekly limit, by Claude Code's meter."""
-    read = f"{window.meter_percent:.0f}% at {at(window.meter_at)}"
-    if window.meter_readings > 1:
-        read = f"a line through {window.meter_readings} readings, the last {read}"
+    read = _read(window, at)
     own = f"  {name} has a weekly limit of its own"
     if window.blocked:
         return (
