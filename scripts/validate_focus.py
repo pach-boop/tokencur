@@ -1,7 +1,7 @@
 """Conformance gate: run the FinOps Foundation validator on our export.
 
-Exports one FOCUS CSV holding these datasets and runs ``focus-validator``
-against spec 1.4:
+Exports one FOCUS 1.5 CSV holding these datasets and runs
+``focus-validator`` against the 1.4 rules (see below):
 
 - hand-built records for edge dates (a December charge, whose billing
   period ends in the next year), and
@@ -20,8 +20,12 @@ against spec 1.4:
 
 The rules are the Foundation's 1.4.0.1 rule file, a prerelease: the
 released 1.4 file crashes focus-validator 2.2.1 before it checks any
-data, so this branch waits for released 1.4 rules the validator can run
-(ADR 0021). The gate fetches the file, checks its SHA-256 and runs the
+data, so the 1.4 branch waits for released 1.4 rules the validator can
+run (ADR 0021). No validator reads 1.5 rules yet: their file renames
+``ApplicabilityCriteria`` to ``Conditions``, and focus-validator 2.2.1
+stops on the missing key before checking anything. So this branch, which
+exports 1.5, runs on the 1.4 rules its export still has to pass, and the
+1.5 additions are checked by the unit tests (ADR 0023). The gate fetches the file, checks its SHA-256 and runs the
 validator on it offline (``--block-download``), so a re-published rule
 file cannot change the verdict unseen. The validator is told which
 features tokencur's data has (applicability criteria); rules for
@@ -63,6 +67,8 @@ RULES_URL = (
     "/releases/download/latest-draft/model-1.4.0.1.json"
 )
 RULES_SHA256 = "ead035176d41d91d7926ba979e05769cbfa1fa3baa4ea118784887facadf1841"
+# The spec version the rules check: 1.4 until a validator reads 1.5 rules.
+RULES_VERSION = "1.4"
 # What tokencur's data has, in the validator's terms.
 APPLICABILITY_CRITERIA = (
     "ACCOUNT_NAMING_SUPPORTED",  # billing accounts have names
@@ -199,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--data-file",
                 str(data_file),
                 "--validate-version",
-                FOCUS_VERSION,
+                RULES_VERSION,
                 "--rule-set-path",
                 str(rules),
                 "--block-download",
@@ -237,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(output[-3000:])
         return 1
-    print(f"FOCUS {FOCUS_VERSION} conformance gate: PASS")
+    print(f"FOCUS {FOCUS_VERSION} export, {RULES_VERSION} rules: conformance gate PASS")
     return 0
 
 

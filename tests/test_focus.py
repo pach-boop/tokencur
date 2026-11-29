@@ -5,6 +5,7 @@ import pytest
 from tokencur.focus import (
     FOCUS_COLUMNS,
     charge_rows,
+    model_developer,
     to_focus_rows,
     undated_count,
     unpriced_models,
@@ -84,10 +85,7 @@ def test_focus_1_3_columns():
         "Workspace",
     )
     assert row["SkuMeter"] == "cache write (5m TTL) tokens"
-    assert json.loads(row["SkuPriceDetails"]) == {
-        "x_TokenType": "cache write",
-        "x_CacheTtl": "5m",
-    }
+    assert json.loads(row["SkuPriceDetails"])["x_CacheTtl"] == "5m"
     assert row["PricingCurrency"] == "USD"
     assert row["PricingCurrencyListUnitPrice"] == row["ListUnitPrice"]
     assert row["PricingCurrencyEffectiveCost"] == row["EffectiveCost"]
@@ -140,6 +138,90 @@ def test_focus_1_4_columns():
         assert row["PublisherName"] == row["ServiceProviderName"]
 
 
+def test_focus_1_5_columns():
+    """1.5's requester and allocated-service columns: no source has a
+    principal, a credential or a cost allocation, so explicit nulls."""
+    for row in to_focus_rows([_record()]):
+        for column in (
+            "AllocatedServiceName",
+            "CredentialId",
+            "PrincipalId",
+            "RequesterDetails",
+        ):
+            assert column in FOCUS_COLUMNS
+            assert row[column] is None
+
+
+def test_token_properties_follow_focus_1_5_ai_model_billing():
+    """Each token SKU carries FOCUS 1.5's TokenDirection and
+    TokenCacheAction; output, generated in a response, has no
+    TokenCacheAction. The custom properties stay beside them."""
+    record = _record(cache_write_1h_tokens=40)
+    details = {
+        r["SkuId"].rsplit("/", 1)[1]: json.loads(r["SkuPriceDetails"])
+        for r in to_focus_rows([record])
+    }
+
+    expected = {
+        "input": ("Input", "Uncached", "input"),
+        "output": ("Output", None, "output"),
+        "cache-read": ("Input", "Read", "cache read"),
+        "cache-write-5m": ("Input", "Write", "cache write"),
+        "cache-write-1h": ("Input", "Write", "cache write"),
+    }
+    assert set(details) == set(expected)
+    for suffix, (direction, cache_action, token_type) in expected.items():
+        properties = details[suffix]
+        assert properties["ModelDeveloper"] == "Anthropic"
+        assert properties["ModelId"] == "claude-opus-4-8"
+        assert properties["TokenDirection"] == direction
+        assert properties.get("TokenCacheAction") == cache_action
+        assert properties["x_TokenType"] == token_type
+    assert details["cache-write-1h"]["x_CacheTtl"] == "1h"
+    # Only TokenDirection and TokenCacheAction come from FOCUS; every other
+    # property is custom ("x_"), as the spec requires.
+    focus_keys = {"ModelDeveloper", "ModelId", "TokenDirection", "TokenCacheAction"}
+    for properties in details.values():
+        assert all(k in focus_keys or k.startswith("x_") for k in properties)
+
+
+def test_cached_tokens_are_not_also_counted_as_uncached_input():
+    """1.5: ConsumedQuantity on a row with neither "Read" nor "Write" does
+    not count a token a Read or Write row counts. The input row holds only
+    the uncached tokens, so the Input rows add up to the request once."""
+    record = _record(cache_write_1h_tokens=40)
+    rows = list(to_focus_rows([record]))
+
+    def consumed(action: str) -> float:
+        return sum(
+            r["ConsumedQuantity"]
+            for r in rows
+            if json.loads(r["SkuPriceDetails"]).get("TokenCacheAction") == action
+        )
+
+    assert consumed("Uncached") == record.input_tokens
+    assert consumed("Read") == record.cache_read_tokens
+    assert consumed("Write") == (
+        record.cache_write_5m_tokens + record.cache_write_1h_tokens
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "developer"),
+    [
+        ("claude-opus-5-5", "Anthropic"),
+        ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "Anthropic"),
+        ("gpt-5.2-codex", "OpenAI"),
+        ("o4-mini", "OpenAI"),
+        ("moonshot-ai/kimi-k2-0711-preview", "Moonshot AI"),
+        ("glm-4.6", None),
+        ("opus", None),
+    ],
+)
+def test_model_developer_from_the_model_name(model, developer):
+    assert model_developer(model) == developer
+
+
 def test_provider_mapping_per_source():
     rows = list(
         to_focus_rows(
@@ -178,6 +260,9 @@ def test_a_priced_option_is_its_own_sku_price():
     assert out["ListUnitPrice"] == pytest.approx(40 / 1_000_000)  # $40/MTok
     assert out["ChargeDescription"].endswith("(fast)")
     assert json.loads(out["SkuPriceDetails"]) == {
+        "ModelDeveloper": "Anthropic",
+        "ModelId": "claude-opus-5-5",
+        "TokenDirection": "Output",
         "x_TokenType": "output",
         "x_RequestOptions": "fast",
     }
