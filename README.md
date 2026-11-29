@@ -20,11 +20,23 @@ after the agents delete their logs.
 - **AI cost management is the #1 skill gap in FinOps** (State of FinOps 2026: 98% of
   organizations now manage AI spend).
 - **FOCUS already supports tokens** — the spec has columns for token/credit-based billing,
-  with OpenAI usage as an official example. The standard is ready; open implementations
-  are not.
+  with OpenAI usage as an official example. FOCUS 1.5, a candidate recommendation due for
+  ratification in December 2026, adds AI Model Billing: the model, the token direction and
+  the cache interaction as FOCUS-defined SKU price properties.
+- **Bills convert to FOCUS now; what bills miss does not.** Open tools turn a provider's cost API
+  or a proxy's spend into FOCUS 1.2:
+  [focus-exporter](https://pkg.go.dev/github.com/baselinehq/focus-exporter) for Anthropic,
+  OpenAI and other providers, and [LiteLLM's FOCUS export](https://docs.litellm.ai/docs/observability/focus)
+  (experimental). Both see what goes through an API key. A coding agent on a
+  subscription (Claude Max, ChatGPT Plus or Pro) sends no per-token bill, and no bill says
+  which project, session or commit a call served.
+- **tokencur starts from the agents' own logs.** It prices each call at API list rates
+  (showback, not billed cost), attributes it to its project, session and commit, reads the
+  plan's limits from the agent's own meter, and exports FOCUS, so billed charges from saved
+  reports can sit in the same table.
 - The FinOps Foundation's [`focus_converters`](https://github.com/finopsfoundation/focus_converters)
-  covers AWS, GCP, Azure and OCI — **zero AI providers**. tokencur aims to contribute an
-  AI-provider converter upstream.
+  covers AWS, Azure, GCP, IBM and OCI, and no AI provider yet. tokencur aims to contribute
+  an AI-provider converter upstream.
 
 ## Related work
 
@@ -34,7 +46,7 @@ after the agents delete their logs.
 | Coding-agent trackers | ccusage, tokscale, TokenTracker, [tokentop](https://github.com/tokentopapp/tokentop), [budi](https://github.com/siropkin/budi) | Dashboards and live monitors (budi also attributes each call to a repo, branch and ticket); none exports FOCUS or keeps a finance vocabulary |
 | Cost per commit | [agent-cost](https://github.com/lucianareynaud/agent-cost) | Links a cost you log by hand after each session to the commits it produced; tokencur attributes every call from the agents' own logs, with no manual step |
 | Enterprise platforms | Finout, Vantage, CloudZero | FOCUS-aligned but closed source and enterprise-priced |
-| Plumbing | OpenCost OpenAI plugin, focus_converters | k8s-bound / cloud-only; tokencur is standalone, multi-provider, analyst-friendly |
+| Plumbing | OpenCost OpenAI plugin, focus_converters, [focus-exporter](https://pkg.go.dev/github.com/baselinehq/focus-exporter), [LiteLLM's FOCUS export](https://docs.litellm.ai/docs/observability/focus) | OpenCost is Kubernetes-bound and focus_converters cloud-only. focus-exporter and LiteLLM start from a provider's cost API or a proxy's spend, so they see what goes through an API key; tokencur reads the agents' logs, so it also covers subscriptions with no per-token bill, and runs standalone |
 
 ## Design principles
 

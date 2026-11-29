@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+### Changed
+
+- **The README's "Why" says what tokencur adds now that bills convert.** Open
+  tools turn a provider's cost API or a proxy's spend into FOCUS; tokencur
+  starts from the agents' own logs, so it also sees usage on a subscription
+  with no per-token bill and which project, session or commit a call served.
+  "Related work" names those converters.
+
 ## [0.16.1] - 2026-11-28
 
 ### Fixed
