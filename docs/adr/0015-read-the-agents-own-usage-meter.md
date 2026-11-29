@@ -135,3 +135,44 @@ Consequences:
   longer depend on the mix. One week of readings is too little to fit
   that, so tokencur shows the two limits and leaves the week's line as it
   is.
+
+## Update 2026-11-28: a drop in the meter is an early reset
+
+On 2026-11-28 near 08:06 CST the plan's weekly limit was reset in full,
+three and a half days early. The meter read 94% at 03:23 and 11% at 10:58,
+and `resets_at` stayed on 2026-12-02 05:00 for the week and for Fable's
+limit. The week's line then ran through the thirteen readings from 12% to
+94% and the new 11%, against the usage value since 2026-11-25 05:00. It put
+the week at 79% (108% in the hooks before the new reading was taken), and
+Fable at 51% when its meter read 0%.
+
+- Within one weekly window the meter only rises, give or take rounding. A
+  reading 5 points or more under the one before it, with the same reset,
+  means the limit was reset early. This applies to the week and to every
+  `seven_day:<model>` limit; the five hours are not read this way.
+- The window then starts at the last reading before the drop. The reset
+  came somewhere between that reading and the next, so the usage value
+  counted from there is an upper bound.
+- The reset moves the meter, not its scale: the provider's value per point
+  is the same on both sides. Until the readings from the drop on make a line
+  of their own (three, spread over 20 points), the line through the
+  readings before the drop gives the value per point, anchored at the
+  latest reading: share = that reading + usage value since it / value per
+  point. Once they make a line, it is placed by the rules above, and the
+  usage between the last high reading and the reset goes into its base.
+- The view says where the week starts ("the meter's last reading before the
+  limit was reset early") and when the old line is carried ("on the line of
+  the 13 readings before the reset"). `--json` gives `reset_early` per
+  window and `carried_line` in its meter.
+
+Consequences:
+
+- Right after a reset the share matches the meter (11%, not 79%), and it
+  rises at the scale the week had: $13.49 a point on 2026-11-28, a whole
+  limit of about $1,349. A single reading's share would have put it at
+  $1,594, as the usage from the last high reading to the reset counts as
+  usage after it: $15.94 a point, so the week would read 86% when the
+  meter reached 100%, until a third reading.
+  Readings come only when the meter is opened, which can take days.
+- Not done: an exact reset time in `subscriptions.json`. The drop and the
+  old line are enough to read the week right.

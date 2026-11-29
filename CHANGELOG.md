@@ -28,6 +28,65 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   file renames `ApplicabilityCriteria` to `Conditions`), so the gate keeps
   the 1.4.0.1 rules, which the export still passes, 351 rules and none
   failing.
+- **The README's "Why" says what tokencur adds now that bills convert.** Open
+  tools turn a provider's cost API or a proxy's spend into FOCUS; tokencur
+  starts from the agents' own logs, so it also sees usage on a subscription
+  with no per-token bill and which project, session or commit a call served.
+  "Related work" names those converters.
+
+## [0.16.1] - 2026-11-28
+
+### Fixed
+
+- **A week reset early starts again at the drop** (ADR 0015). When the
+  meter falls 5 points or more with the same reset, as when a full reset on
+  2026-11-28 took the week from 94% to 11% and kept `resets_at` on
+  2026-12-02, the week, and any model's own weekly limit, now counts from
+  the last reading before the drop, and the line uses only the readings from
+  the drop on. Before, one line ran through both sides of the reset and put
+  the week at 79% (108% in the hooks) and Fable at 51%, when the meter read
+  11% and 0%. Until the readings since the reset make a line of their own,
+  the line before it gives the value per point, anchored at the latest
+  reading: the reset moves the meter, not its scale. The view says where
+  the week starts and which line it follows, and `limits --json` adds
+  `reset_early` to each window and `carried_line` to its meter.
+- **The five-hour window no longer moves between runs** (ADR 0022). Past a
+  limit hit, windows were rebuilt from call times starting two days back,
+  and with calls around the clock where they fell depended on that point:
+  on 2026-11-28 at 13:02 the open window read 10:10-15:10, 14%, when the
+  meter's had closed at 13:00 and the next held $1.04. A past meter
+  reading's reset now anchors the rebuilt windows, as a hit's does.
+- **A low five-hour reading goes on with the usage after it** (ADR 0022).
+  Under 10% a reading implies no limit, so the window showed it as read
+  (6%) however much came after. It now adds the usage value logged since,
+  against the lowest ceiling at the window's mix, and `limits --json` gives
+  `percent_of` as `meter_reading_and_lowest_ceiling_by_mix` (or
+  `meter_reading_and_lowest_ceiling` without a mix).
+
+## [0.16.0] - 2026-11-26
+
+### Changed
+
+- **The five-hour gauge counts each window's model mix** (ADR 0022). A
+  model the meter gives a weekly limit of its own, Fable today, draws about
+  twice as much of the five-hour limit per dollar of usage value, so the
+  lowest ceiling (a Fable window, $87.14) put an Opus window at about twice
+  its real share: 184% when the meter read 92%. tokencur now fits that
+  factor on every five-hour hit and meter reading, and sets a window with no
+  fresh reading against the lowest ceiling at its own mix. On one week's
+  eight readings the mean distance to the meter fell from 32 points to 5.5,
+  always at or above it. `limits --json` keeps `lowest_ceiling` in dollars
+  alone, adds the five-hour `mix`, and `percent_of` gains
+  `lowest_ceiling_by_mix`. With no model limit in the meter, nothing changes.
+
+### Fixed
+
+- **No stale context right after a compaction.** `tokencur_hooks.py
+  context`, and the status line when Claude Code sends it no usage, read
+  the last call from before Claude Code compacted the session (223k instead
+  of about 63k) until the next call came in. They now give no figure until
+  that call.
+
 ## [0.15.0] - 2026-11-22
 
 ### Changed

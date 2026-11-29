@@ -20,11 +20,23 @@ after the agents delete their logs.
 - **AI cost management is the #1 skill gap in FinOps** (State of FinOps 2026: 98% of
   organizations now manage AI spend).
 - **FOCUS already supports tokens** — the spec has columns for token/credit-based billing,
-  with OpenAI usage as an official example. The standard is ready; open implementations
-  are not.
+  with OpenAI usage as an official example. FOCUS 1.5, a candidate recommendation due for
+  ratification in December 2026, adds AI Model Billing: the model, the token direction and
+  the cache interaction as FOCUS-defined SKU price properties.
+- **Bills convert to FOCUS now; what bills miss does not.** Open tools turn a provider's cost API
+  or a proxy's spend into FOCUS 1.2:
+  [focus-exporter](https://pkg.go.dev/github.com/baselinehq/focus-exporter) for Anthropic,
+  OpenAI and other providers, and [LiteLLM's FOCUS export](https://docs.litellm.ai/docs/observability/focus)
+  (experimental). Both see what goes through an API key. A coding agent on a
+  subscription (Claude Max, ChatGPT Plus or Pro) sends no per-token bill, and no bill says
+  which project, session or commit a call served.
+- **tokencur starts from the agents' own logs.** It prices each call at API list rates
+  (showback, not billed cost), attributes it to its project, session and commit, reads the
+  plan's limits from the agent's own meter, and exports FOCUS, so billed charges from saved
+  reports can sit in the same table.
 - The FinOps Foundation's [`focus_converters`](https://github.com/finopsfoundation/focus_converters)
-  covers AWS, GCP, Azure and OCI — **zero AI providers**. tokencur aims to contribute an
-  AI-provider converter upstream.
+  covers AWS, Azure, GCP, IBM and OCI, and no AI provider yet. tokencur aims to contribute
+  an AI-provider converter upstream.
 
 ## Related work
 
@@ -34,7 +46,7 @@ after the agents delete their logs.
 | Coding-agent trackers | ccusage, tokscale, TokenTracker, [tokentop](https://github.com/tokentopapp/tokentop), [budi](https://github.com/siropkin/budi) | Dashboards and live monitors (budi also attributes each call to a repo, branch and ticket); none exports FOCUS or keeps a finance vocabulary |
 | Cost per commit | [agent-cost](https://github.com/lucianareynaud/agent-cost) | Links a cost you log by hand after each session to the commits it produced; tokencur attributes every call from the agents' own logs, with no manual step |
 | Enterprise platforms | Finout, Vantage, CloudZero | FOCUS-aligned but closed source and enterprise-priced |
-| Plumbing | OpenCost OpenAI plugin, focus_converters | k8s-bound / cloud-only; tokencur is standalone, multi-provider, analyst-friendly |
+| Plumbing | OpenCost OpenAI plugin, focus_converters, [focus-exporter](https://pkg.go.dev/github.com/baselinehq/focus-exporter), [LiteLLM's FOCUS export](https://docs.litellm.ai/docs/observability/focus) | OpenCost is Kubernetes-bound and focus_converters cloud-only. focus-exporter and LiteLLM start from a provider's cost API or a proxy's spend, so they see what goes through an API key; tokencur reads the agents' logs, so it also covers subscriptions with no per-token bill, and runs standalone |
 
 ## Design principles
 
@@ -398,6 +410,23 @@ week: $111.07 = 10% of the lowest ceiling since Wed 2026-10-14 05:00 CST; resets
   week to 2026-11-18, the meter counted $6.15 of Fable usage per point of the
   week. The plan's earlier weeks, almost all Opus 5.5, took $13.30 to $14.40
   per point.
+- **The five-hour limit at each window's model mix.** Fable draws about twice
+  as much of the five-hour limit per dollar as Opus: in November 2026 it was
+  hit at $87 to $105 with most of the usage on Fable, and the meter put it at
+  $163 to $194 with Opus alone. When the meter names a model with a limit of
+  its own, tokencur fits that factor on every five-hour hit and meter reading,
+  and sets a window with no fresh reading against the lowest ceiling at that
+  window's own mix:
+
+  ```text
+  5 hours: $112.52 = 67% of the lowest ceiling at this window's model mix since Thu 2026-11-26 08:00 CST (window inferred from call times); resets Thu 2026-11-26 13:00 CST (in 3m)
+    a dollar of Fable draws 2.03 times what one of other models does on this limit (fit on 58 hits and meter readings): at this window's mix (0% Fable) the lowest ceiling hit is worth $168.07, against $87.14 in dollars alone
+  ```
+
+  On one week's eight readings it came within 5.5 points of the meter on
+  average, always at or above it, where the lowest ceiling in dollars alone
+  was 32 points off
+  ([ADR 0022](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0022-five-hour-ceiling-at-the-windows-model-mix.md)).
 - **A gauge, not a balance.** Limits are not priced like the API, and usage
   these logs do not hold (claude.ai chat, Claude Code's background calls)
   draws on the same limits. Several agents on one subscription share the same
@@ -405,9 +434,12 @@ week: $111.07 = 10% of the lowest ceiling since Wed 2026-10-14 05:00 CST; resets
 
 `tokencur limits --json` prints the same figures for scripts: per window the
 usage value, the share of the limit and what it was measured against
-(`meter`, `meter_reading` or `lowest_ceiling`), the reset, and for the week
-when its pace reaches the limit and, under `models`, each model's own weekly
-limit with the same figures. The status line and hooks in
+(`meter`; for a five-hour reading too low to tell,
+`meter_reading_and_lowest_ceiling_by_mix` or `meter_reading_and_lowest_ceiling`;
+`meter_reading`, `lowest_ceiling_by_mix` or `lowest_ceiling`), the
+reset, for five hours the model `mix` when one is fit, and for the week when
+its pace reaches the limit and, under `models`, each model's own weekly limit
+with the same figures. The status line and hooks in
 [`contrib/claude-code/`](https://github.com/pach-boop/tokencur/tree/main/contrib/claude-code)
 read it.
 
