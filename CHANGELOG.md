@@ -17,6 +17,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   `PublisherName` stay: the text of 1.4 removes them, but its rule files
   still require them. 67 columns, up from 65; every value exported before is
   unchanged.
+- **The FOCUS export follows 1.5's AI Model Billing** (ADR 0023). Each token
+  SKU price names its model (`ModelId`, and `ModelDeveloper` for Anthropic,
+  OpenAI and Moonshot AI models) and its tokens with the FOCUS-defined
+  `TokenDirection` and `TokenCacheAction`: input is Input/Uncached, output is
+  Output alone, cache reads Input/Read and cache writes Input/Write.
+  `x_TokenType` and `x_CacheTtl` stay. 1.5's four new columns
+  (`AllocatedServiceName`, `PrincipalId`, `CredentialId`, `RequesterDetails`)
+  are explicit nulls: 71 columns. No validator reads 1.5 rules yet (the rule
+  file renames `ApplicabilityCriteria` to `Conditions`), so the gate keeps
+  the 1.4.0.1 rules, which the export still passes, 351 rules and none
+  failing.
 ## [0.15.0] - 2026-11-22
 
 ### Changed

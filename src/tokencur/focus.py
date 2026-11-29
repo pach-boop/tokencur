@@ -19,6 +19,7 @@ Column semantics follow the FOCUS specification
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta
 from functools import cache
@@ -27,9 +28,9 @@ from tokencur.ingest import ai_cost
 from tokencur.pricing import ModelRates, rates_for, rates_for_record
 from tokencur.records import BilledCharge, UsageRecord, parse_timestamp
 
-FOCUS_VERSION = "1.4"
+FOCUS_VERSION = "1.5"
 
-# Column order for CSV export: every column of the FOCUS 1.4 Cost and
+# Column order for CSV export: every column of the FOCUS 1.5 Cost and
 # Usage dataset, plus ProviderName and PublisherName. 1.4's text removes
 # them in favour of ServiceProviderName and HostProviderName, but its rule
 # files still require them (two "Deprecated" presence rules the validator
@@ -39,6 +40,7 @@ FOCUS_COLUMNS = [
     "AllocatedMethodId",
     "AllocatedResourceId",
     "AllocatedResourceName",
+    "AllocatedServiceName",
     "AllocatedTags",
     "AvailabilityZone",
     "BilledCost",
@@ -69,6 +71,7 @@ FOCUS_COLUMNS = [
     "ContractApplied",
     "ContractedCost",
     "ContractedUnitPrice",
+    "CredentialId",
     "EffectiveCost",
     "HostProviderName",
     "InvoiceDetailId",
@@ -83,10 +86,12 @@ FOCUS_COLUMNS = [
     "PricingCurrencyListUnitPrice",
     "PricingQuantity",
     "PricingUnit",
+    "PrincipalId",
     "ProviderName",
     "PublisherName",
     "RegionId",
     "RegionName",
+    "RequesterDetails",
     "ResourceId",
     "ResourceName",
     "ResourceType",
@@ -106,7 +111,10 @@ FOCUS_COLUMNS = [
 
 # Columns for features no tokencur source has: cost allocation, zones and
 # regions, capacity reservations, commitment discounts and programs,
-# contract commitments and tags. They are exported as explicit nulls
+# contract commitments, tags, and the requester of a charge (1.5's
+# principal and credential: the logs name no user or API key, and an
+# identifier tokencur made up would reference nothing at the provider).
+# They are exported as explicit nulls
 # rather than left out: the Foundation's validator checks a column's type
 # even where its feature does not apply, and a fixed set of columns loads
 # more easily.
@@ -116,6 +124,7 @@ _NOT_APPLICABLE = dict.fromkeys(
         "AllocatedMethodId",
         "AllocatedResourceId",
         "AllocatedResourceName",
+        "AllocatedServiceName",
         "AllocatedTags",
         "AvailabilityZone",
         "CapacityReservationId",
@@ -129,8 +138,11 @@ _NOT_APPLICABLE = dict.fromkeys(
         "CommitmentDiscountUnit",
         "CommitmentProgramEligibilityDetails",
         "ContractApplied",
+        "CredentialId",
+        "PrincipalId",
         "RegionId",
         "RegionName",
+        "RequesterDetails",
         "Tags",
     )
 )
@@ -168,15 +180,44 @@ _BUCKETS = (
     ),
 )
 
-# SKU price properties by SKU suffix, for SkuPriceDetails. FOCUS defines
-# none for tokens, so they are custom properties: "x_" keys.
+# SKU price properties by SKU suffix, for SkuPriceDetails (ADR 0023).
+# FOCUS 1.5 defines TokenDirection and TokenCacheAction. Output tokens
+# are generated in a response, so they carry no TokenCacheAction; input
+# is the request tokens neither read from nor written to the cache (the
+# sources count those apart). The cache TTL has no FOCUS property, so it
+# stays custom, and x_TokenType stays beside the FOCUS pair because the
+# spec asks that existing properties not be removed.
 _PRICE_PROPERTIES = {
+    "input": {"TokenDirection": "Input", "TokenCacheAction": "Uncached"},
+    "output": {"TokenDirection": "Output"},
+    "cache-read": {"TokenDirection": "Input", "TokenCacheAction": "Read"},
+    "cache-write-5m": {"TokenDirection": "Input", "TokenCacheAction": "Write"},
+    "cache-write-1h": {"TokenDirection": "Input", "TokenCacheAction": "Write"},
+}
+_CUSTOM_PRICE_PROPERTIES = {
     "input": {"x_TokenType": "input"},
     "output": {"x_TokenType": "output"},
     "cache-read": {"x_TokenType": "cache read"},
     "cache-write-5m": {"x_TokenType": "cache write", "x_CacheTtl": "5m"},
     "cache-write-1h": {"x_TokenType": "cache write", "x_CacheTtl": "1h"},
 }
+
+
+# Model developers by model name, for SkuPriceDetails' ModelDeveloper:
+# the three whose agents tokencur reads. A name after a namespace
+# ("moonshot-ai/kimi-k2") or a cloud prefix ("us.anthropic.claude-…")
+# counts; any other model gets no ModelDeveloper rather than a guess.
+_DEVELOPER_BY_NAME = (
+    (re.compile(r"(?:^|\.)claude-"), "Anthropic"),
+    (re.compile(r"^(?:gpt-|codex-|o\d(?:-|$))"), "OpenAI"),
+    (re.compile(r"^kimi-"), "Moonshot AI"),
+)
+
+
+def model_developer(model: str) -> str | None:
+    """The developer of a model, from its name, or None when unknown."""
+    name = model.rsplit("/", 1)[-1].lower()
+    return next((d for pattern, d in _DEVELOPER_BY_NAME if pattern.search(name)), None)
 
 
 def provider_for(source: str) -> str:
@@ -396,16 +437,30 @@ def _record_rows(
             "PricingQuantity": float(quantity),
             "SkuId": sku,
             "SkuMeter": label,
-            "SkuPriceDetails": _price_details(sku_suffix, record.price_modifiers),
+            "SkuPriceDetails": _price_details(
+                record.model, sku_suffix, record.price_modifiers
+            ),
             "SkuPriceId": sku + option,
         }
 
 
 @cache
-def _price_details(sku_suffix: str, price_modifiers: str) -> str:
-    """SkuPriceDetails of a token SKU price, a JSON object: what kind of
-    tokens, and the request options that set the price, if any."""
-    properties = dict(_PRICE_PROPERTIES[sku_suffix])
+def _price_details(model: str, sku_suffix: str, price_modifiers: str) -> str:
+    """SkuPriceDetails of a token SKU price, a JSON object: which model,
+    what kind of tokens, and the request options that set the price, if
+    any.
+
+    ModelId is the model as the log names it. ModelFamily and
+    ModelVersion are left out: no log states them, and parsing them out
+    of a model id would be a guess (ADR 0023).
+    """
+    properties: dict[str, str] = {}
+    developer = model_developer(model)
+    if developer:
+        properties["ModelDeveloper"] = developer
+    properties["ModelId"] = model
+    properties.update(_PRICE_PROPERTIES[sku_suffix])
+    properties.update(_CUSTOM_PRICE_PROPERTIES[sku_suffix])
     if price_modifiers:
         properties["x_RequestOptions"] = price_modifiers
     return json.dumps(properties, separators=(",", ":"))
