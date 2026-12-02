@@ -7,6 +7,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ### Changed
 
+- **tokencur targets FOCUS 1.4** (ADR 0021, superseding ADR 0016). CI fails
+  unless the export passes the Foundation's `focus-validator` on its 1.4.0.1
+  rules, a prerelease pinned by SHA-256, with nothing tolerated: 351 rules
+  pass. The released 1.4 rule file crashes the validator 2.2.1.
+- **The FOCUS export carries the two columns new in 1.4**:
+  `CommitmentProgramEligibilityDetails` and `InvoiceDetailId`, explicit nulls
+  (no commitment programs, no payable invoices). `ProviderName` and
+  `PublisherName` stay: the text of 1.4 removes them, but its rule files
+  still require them. 67 columns, up from 65; every value exported before is
+  unchanged.
 - **The README's "Why" says what tokencur adds now that bills convert.** Open
   tools turn a provider's cost API or a proxy's spend into FOCUS; tokencur
   starts from the agents' own logs, so it also sees usage on a subscription
