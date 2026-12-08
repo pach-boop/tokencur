@@ -1,6 +1,6 @@
 {
  "_meta": {
-  "fetched": "2026-12-03",
+  "fetched": "2026-12-08",
   "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
  },
  "models": {
@@ -1089,6 +1089,11 @@
    "output_cost_per_token": 2e-06
   },
   "gemini-nano-banana-2.1": {
+   "input_cost_per_token": 1.5e-06,
+   "litellm_provider": "gemini",
+   "output_cost_per_token": 7.5e-06
+  },
+  "gemini-nano-banana-3": {
    "input_cost_per_token": 1.5e-06,
    "litellm_provider": "gemini",
    "output_cost_per_token": 7.5e-06
