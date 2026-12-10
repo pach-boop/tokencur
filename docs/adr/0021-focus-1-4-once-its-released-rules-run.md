@@ -1,7 +1,7 @@
 # 0021. Target FOCUS 1.4 once the validator runs its released rules
 
-- Status: Proposed (supersedes ADR 0016 when accepted)
-- Date: 2026-10-15
+- Status: Accepted on 2026-12-09 (supersedes [ADR 0016](0016-focus-1-3-gated-on-the-released-rules.md))
+- Date: 2026-10-15; accepted 2026-12-09
 
 ## Context
 
@@ -82,3 +82,27 @@ released `model-1.4.json` only in its version and in that same
 dependency of two rules. The export passes it, 351 rules and none
 failing, so the pin moves to it. This ADR was 0019 until `main` took that
 number for the scan cache.
+
+## Update, 2026-12-09: accepted
+
+On 2026-12-02 the Foundation attached `model-1.4.0.1.json` to the 1.4
+release itself, sha256 `9913fc8a…`: the bytes of the prerelease file of
+2026-11-02. Asked for 1.4 with no rule file at hand, `focus-validator`
+downloads that file, both 2.2.1 and 2.3.0 (2026-12-09). Both run it,
+and the export passes: 730 rules, 351 pass, none fails, 379 skipped.
+The weekly watch reported it on 2026-12-07 (issue #66).
+
+So the branch is merged, as decided above:
+
+- The gate pins the released file, by URL and SHA-256. It no longer
+  follows the prerelease file, which the Foundation re-publishes under
+  the same name (77cfdb65… on 2026-12-07, c8993324… on 2026-12-08).
+- CI moves to `focus-validator` 2.3.0, which takes NumPy 2, with
+  pyarrow 26.0.1.
+- This ADR supersedes ADR 0016, and the export stays at 67 columns,
+  `ProviderName` and `PublisherName` included: the released rule file
+  still requires both.
+- The watch's 1.3 check and its two checks on the branch retire. It now
+  asks one question: is the released file the validator downloads for
+  1.4 still the pinned one, and does main's export still pass it.
+

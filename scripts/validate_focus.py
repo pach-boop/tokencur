@@ -18,12 +18,11 @@ against spec 1.4:
 - the hand-built records again under negotiated discounts, so rows where
   ContractedCost, EffectiveCost and BilledCost sit below ListCost pass too.
 
-The rules are the Foundation's 1.4.0.1 rule file, a prerelease: the
-released 1.4 file crashes focus-validator 2.2.1 before it checks any
-data, so this branch waits for released 1.4 rules the validator can run
-(ADR 0021). The gate fetches the file, checks its SHA-256 and runs the
-validator on it offline (``--block-download``), so a re-published rule
-file cannot change the verdict unseen. The validator is told which
+The rules are the Foundation's 1.4.0.1 rule file from the 1.4 release,
+the one focus-validator picks for 1.4 (ADR 0021). The gate fetches the
+file, checks its SHA-256 and runs the validator on it offline
+(``--block-download``), so a re-published rule file cannot change the
+verdict unseen. The validator is told which
 features tokencur's data has (applicability criteria); rules for
 features it lacks are skipped, as the spec makes them conditional.
 
@@ -60,9 +59,9 @@ from tokencur.records import UsageRecord
 
 RULES_URL = (
     "https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec"
-    "/releases/download/latest-draft/model-1.4.0.1.json"
+    "/releases/download/v1.4/model-1.4.0.1.json"
 )
-RULES_SHA256 = "ead035176d41d91d7926ba979e05769cbfa1fa3baa4ea118784887facadf1841"
+RULES_SHA256 = "9913fc8a29e64134c5ffb07449c6195fa8cd8c5d6657765359c42811faa81800"
 # What tokencur's data has, in the validator's terms.
 APPLICABILITY_CRITERIA = (
     "ACCOUNT_NAMING_SUPPORTED",  # billing accounts have names

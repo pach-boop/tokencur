@@ -53,18 +53,18 @@ fails under 90%, runs the suite on Linux, macOS and Windows, and builds
 and installs the wheel. Leaked file or database handles fail the suite.
 
 The FOCUS conformance gate runs the FinOps Foundation's own validator
-(Python 3.12+) on its FOCUS 1.4.0.1 rules, a prerelease, which it
+(Python 3.12+) on the 1.4.0.1 rules of the FOCUS 1.4 release, which it
 downloads and checks against a pinned SHA-256 (ADR 0021):
 
 ```bash
-pip install focus-validator==2.2.1 pyarrow==24.0.0  # pyarrow 26 needs numpy 2
+pip install focus-validator==2.3.0 pyarrow==26.0.1
 python scripts/validate_focus.py
 ```
 
 A weekly workflow, `focus-watch`, runs `scripts/focus_watch.py` with the
-newest validator. It opens an issue labelled `focus-watch` when the 1.3 gate
-can drop its tolerated rule or the `focus-1.4` branch can be merged, and
-when that branch stops passing. `python scripts/focus_watch.py --dry-run`
+newest validator. It opens an issue labelled `focus-watch` when the rule
+file that validator downloads for 1.4 is no longer the pinned one, or when
+the export stops passing it. `python scripts/focus_watch.py --dry-run`
 prints the same report without touching issues.
 
 ## Adding a usage source

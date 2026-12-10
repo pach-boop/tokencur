@@ -568,12 +568,13 @@ last rate), then regenerates this page from that history.
   5-minute tier (slight underestimate), documented in the parser.
 - Daily buckets use the UTC dates recorded in the logs; a late-night local session can
   land on the next UTC day.
-- Targets FOCUS 1.4, checked in CI by the Foundation's `focus-validator` on its 1.4.0.1
-  rules, a prerelease pinned by hash, with nothing tolerated
+- Targets FOCUS 1.4, checked in CI by the Foundation's `focus-validator` on the 1.4.0.1
+  rules of the 1.4 release, pinned by hash, with nothing tolerated
   ([ADR 0021](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0021-focus-1-4-once-its-released-rules-run.md)).
-  The released 1.4 rule file crashes the validator; a weekly
+  A weekly
   [focus-watch action](https://github.com/pach-boop/tokencur/blob/main/.github/workflows/focus-watch.yml)
-  opens an issue the day it runs. The text of 1.4 removes `ProviderName` and
+  opens an issue if the Foundation re-publishes those rules or the export stops passing
+  them. The text of 1.4 removes `ProviderName` and
   `PublisherName`, but its rule files still require them, so the export keeps both.
   The export is also
   cross-checked against the Foundation's official

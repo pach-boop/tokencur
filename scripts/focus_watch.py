@@ -1,28 +1,22 @@
-"""Weekly FOCUS watch: say when the Foundation's rules let tokencur move.
+"""Weekly FOCUS watch: say when the Foundation's rules move under the gate.
 
-The export is gated on the released FOCUS 1.3 rules with one rule
-tolerated, and the ``focus-1.4`` branch waits for released 1.4 rules the
-validator can run (ADR 0016). This watch runs the newest
-``focus-validator`` three ways:
-
-1. main's export on the 1.3 rule file the validator downloads by default,
-   tolerating nothing. Today it fails only the tolerated rule; once it
-   passes, the tolerance can go.
-2. the ``focus-1.4`` branch's export on the 1.4 rule file the validator
-   downloads by default. Today the validator crashes on that file; once
-   the export passes it, the branch can be merged.
-3. the branch's own gate, on the prerelease 1.4 rules it pins. It should
-   pass, on the newest such file.
+The export is gated on a rule file pinned by hash, with nothing
+tolerated: today the 1.4.0.1 file of the FOCUS 1.4 release (ADR 0021).
+This watch runs the newest ``focus-validator`` on main's export,
+tolerating nothing, with the rule file the validator downloads by default
+for the pinned file's spec version. The expected answer: that file is the
+pinned one, and the export passes it. A re-published file, a failing rule
+or a validator that does not run is reported with what to do.
 
 "The file the validator downloads by default" is picked the way
 ``focus-validator`` picks it: from the assets of releases that are
 neither drafts nor prereleases, newest release first, the highest
 ``model-<version>.json`` under the requested version.
 
-When an answer differs from the expected one (above, as of 2026-10-15),
-the watch opens an issue labelled ``focus-watch``, or comments on the
-open one. Each distinct answer is posted once, so a week like the last
-one only writes the run summary.
+When the answer differs from the expected one, the watch opens an issue
+labelled ``focus-watch``, or comments on the open one. Each distinct
+answer is posted once, so a week like the last one only writes the run
+summary.
 
 Usage:
     python scripts/focus_watch.py [--dry-run]
@@ -34,12 +28,10 @@ import argparse
 import hashlib
 import importlib.metadata
 import importlib.util
-import io
 import json
 import os
 import subprocess
 import sys
-import tarfile
 import tempfile
 import urllib.request
 from datetime import date
@@ -50,7 +42,6 @@ REPO = Path(__file__).parent.parent
 SPEC_RELEASES = (
     "https://api.github.com/repos/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/releases"
 )
-BRANCH = "focus-1.4"
 LABEL = "focus-watch"
 ISSUE_TITLE = "FOCUS watch: the Foundation's rules moved"
 PREFIX, SUFFIX = "model-", ".json"
@@ -76,11 +67,11 @@ def _version_key(version: str) -> tuple[int, ...]:
         return (0,)  # sorts last, as in focus-validator
 
 
-def model_assets(releases: list[dict], prereleases: bool = False) -> dict[str, dict]:
-    """Rule files by model version; the newest release holding one wins."""
+def model_assets(releases: list[dict]) -> dict[str, dict]:
+    """Released rule files by model version; the newest release holding one wins."""
     found: dict[str, dict] = {}
     for release in releases:
-        if release.get("draft") or (release.get("prerelease") and not prereleases):
+        if release.get("draft") or release.get("prerelease"):
             continue
         for asset in release.get("assets") or []:
             name = asset.get("name", "")
@@ -116,14 +107,23 @@ def _why(error: str) -> str:
     return f": {_short(error)}" if error.strip() else ""
 
 
-def check_released_13(
-    asset: dict | None, report: dict | None, error: str = ""
-) -> Check:
-    """Main's export, strict, on the 1.3 file the validator downloads by default."""
-    name = "1.3 released, nothing tolerated"
+def pinned() -> tuple[str, str]:
+    """The gate's pinned rule file and the spec version it checks ("1.4")."""
+    name = gate.RULES_URL.rsplit("/", 1)[1]
+    version = name[len(PREFIX) : -len(SUFFIX)]
+    return name, ".".join(version.split(".")[:2])
+
+
+def check_released(asset: dict | None, report: dict | None, error: str = "") -> Check:
+    """Main's export, strict, on the file the validator downloads for its rules."""
+    pinned_name, version = pinned()
+    name = f"{version} released, nothing tolerated"
     if asset is None:
         return Check(
-            name, "—", "no released 1.3 rule file", "No released 1.3 rule file found."
+            name,
+            "—",
+            f"no released {version} rule file",
+            f"No released {version} rule file found.",
         )
     rules = asset["name"]
     if report is None or report.get("summary") is None:
@@ -134,105 +134,26 @@ def check_released_13(
             name,
             rules,
             f"the validator did not run: {error}",
-            f"The validator does not run main's export on released 1.3 rules `{rules}`: {error}",
+            f"The validator does not run main's export on released {version} rules "
+            f"`{rules}`: {error}",
         )
-    pinned = gate.RULES_URL.rsplit("/", 1)[1]
-    if report["passed"]:
+    if not report["passed"]:
         return Check(
             name,
             rules,
             _ran(report),
-            f"Released 1.3 rules `{rules}` pass with nothing tolerated: pin the gate "
-            "to them and drop the tolerated rule (ADR 0016).",
-        )
-    if set(report["failures"]) != gate.TOLERATED:
-        return Check(
-            name,
-            rules,
-            _ran(report),
-            f"Released 1.3 rules `{rules}` fail {', '.join(report['unexpected'])}: "
-            "the export needs a look.",
+            f"Released {version} rules `{rules}` fail "
+            f"{', '.join(report['unexpected']) or 'with an error'}: the export needs "
+            "a look.",
         )
     if asset.get("digest") != f"sha256:{gate.RULES_SHA256}":
         return Check(
             name,
             rules,
-            "fails only the tolerated rule",
-            f"The validator now downloads `{rules}` for 1.3, but the gate pins "
-            f"`{pinned}`: pin the gate to the new file.",
-        )
-    return Check(name, rules, "fails only the tolerated rule")
-
-
-def check_released_14(
-    asset: dict | None, report: dict | None, branch: bool, error: str = ""
-) -> Check:
-    """The branch's export, strict, on the 1.4 file the validator downloads."""
-    name = "1.4 released, on the focus-1.4 branch"
-    if not branch:
-        return Check(name, "—", "no branch", f"The `{BRANCH}` branch is missing.")
-    if asset is None:
-        return Check(
-            name, "—", "no released 1.4 rule file", "No released 1.4 rule file found."
-        )
-    rules = asset["name"]
-    if report is None:
-        why = _why(error)
-        return Check(
-            name,
-            rules,
-            f"the gate did not run{why}",
-            f"The `{BRANCH}` branch's gate did not run on released 1.4 rules "
-            f"`{rules}`{why}",
-        )
-    if report.get("summary") is None:
-        # The expected answer: focus-validator 2.2.1 crashes on model-1.4.json.
-        return Check(
-            name, rules, f"the validator does not run: {_short(report['last_line'])}"
-        )
-    if report["passed"]:
-        return Check(
-            name,
-            rules,
             _ran(report),
-            f"Released 1.4 rules `{rules}` run, and the `{BRANCH}` export passes them: "
-            "the branch can be merged (rebase it, pin its gate to these rules, accept "
-            "its ADR).",
-        )
-    return Check(
-        name,
-        rules,
-        _ran(report),
-        f"Released 1.4 rules `{rules}` now run, and the `{BRANCH}` export fails "
-        f"{', '.join(report['unexpected']) or 'with an error'}: update the branch.",
-    )
-
-
-def check_branch_gate(
-    newest: dict | None, report: dict | None, branch: bool, error: str = ""
-) -> Check:
-    """The branch's own gate, on the prerelease rules it pins."""
-    name = "focus-1.4 branch's own gate"
-    if not branch:
-        return Check(name, "—", "no branch", f"The `{BRANCH}` branch is missing.")
-    if report is None or not report["passed"]:
-        if report and report.get("summary"):
-            outcome = _ran(report)
-        else:
-            outcome = "did not run" + _why(report["last_line"] if report else error)
-        rules = report["rules"] if report else "—"
-        end = "" if outcome.endswith((".", "…")) else "."
-        return Check(
-            name, rules, outcome, f"The `{BRANCH}` branch's own gate {outcome}{end}"
-        )
-    rules = report["rules"]
-    if newest is not None and newest["name"] != rules:
-        return Check(
-            name,
-            rules,
-            _ran(report),
-            f"Newer 1.4 rules are out as a prerelease, `{newest['name']}` (the branch "
-            f"pins `{rules}`): validate the branch on them.",
+            f"The validator now downloads `{rules}` for {version}, not the file the "
+            f"gate pins (`{pinned_name}`, sha256 `{gate.RULES_SHA256[:8]}…`): pin the "
+            "gate to the new file.",
         )
     return Check(name, rules, _ran(report))
 
@@ -299,26 +220,6 @@ def _download(asset: dict, directory: Path) -> Path:
     path = directory / asset["name"]
     path.write_bytes(data)
     return path
-
-
-def _fetch_branch(directory: Path) -> Path | None:
-    """Unpack the branch's tree; None when the branch is not on origin."""
-    fetch = subprocess.run(
-        ["git", "fetch", "--quiet", "--depth=1", "origin", BRANCH],
-        cwd=REPO,
-        capture_output=True,
-    )
-    if fetch.returncode != 0:
-        return None
-    tree = subprocess.run(
-        ["git", "archive", "--format=tar", "FETCH_HEAD"],
-        cwd=REPO,
-        capture_output=True,
-        check=True,
-    )
-    with tarfile.open(fileobj=io.BytesIO(tree.stdout)) as archive:
-        archive.extractall(directory, filter="data")
-    return directory
 
 
 def _gate(checkout: Path, *args: str) -> tuple[dict | None, str]:
@@ -401,32 +302,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    releases = _releases()
-    released = model_assets(releases)
-    asset_13 = best_asset(released, "1.3")
-    asset_14 = best_asset(released, "1.4")
-    newest_14 = best_asset(model_assets(releases, prereleases=True), "1.4")
-
+    asset = best_asset(model_assets(_releases()), pinned()[1])
+    run: tuple[dict | None, str] = (None, "")
     with tempfile.TemporaryDirectory() as tmp:
-        rules = Path(tmp) / "rules"
-        rules.mkdir()
-        none: tuple[dict | None, str] = (None, "")
-        run_13 = run_14 = run_branch = none
-        if asset_13:
-            run_13 = _gate(REPO, "--rules", str(_download(asset_13, rules)), "--strict")
-        branch = _fetch_branch(Path(tmp) / BRANCH)
-        if branch:
-            if asset_14:
-                run_14 = _gate(
-                    branch, "--rules", str(_download(asset_14, rules)), "--strict"
-                )
-            run_branch = _gate(branch)
+        if asset:
+            run = _gate(REPO, "--rules", str(_download(asset, Path(tmp))), "--strict")
 
-    checks = [
-        check_released_13(asset_13, *run_13),
-        check_released_14(asset_14, run_14[0], branch is not None, run_14[1]),
-        check_branch_gate(newest_14, run_branch[0], branch is not None, run_branch[1]),
-    ]
+    checks = [check_released(asset, *run)]
     body = render(checks, importlib.metadata.version("focus-validator"))
     if any(c.alert for c in checks) and not args.dry_run:
         body += f"\nIssue: {_post(body, marker(checks))}\n"
