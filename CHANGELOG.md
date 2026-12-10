@@ -8,9 +8,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 ### Changed
 
 - **tokencur targets FOCUS 1.4** (ADR 0021, superseding ADR 0016). CI fails
-  unless the export passes the Foundation's `focus-validator` on its 1.4.0.1
-  rules, a prerelease pinned by SHA-256, with nothing tolerated: 351 rules
-  pass. The released 1.4 rule file crashes the validator 2.2.1.
+  unless the export passes the Foundation's `focus-validator` 2.3.0 on the
+  1.4.0.1 rules of the FOCUS 1.4 release, pinned by SHA-256, with nothing
+  tolerated: 351 rules pass, none fails. It is the file the validator
+  downloads for 1.4.
+- **The weekly FOCUS watch checks main only.** It reports when the released
+  1.4 rule file the validator downloads is no longer the pinned one, or when
+  the export stops passing it. Its 1.3 check and its checks on the
+  `focus-1.4` branch retire.
 - **The FOCUS export carries the two columns new in 1.4**:
   `CommitmentProgramEligibilityDetails` and `InvoiceDetailId`, explicit nulls
   (no commitment programs, no payable invoices). `ProviderName` and

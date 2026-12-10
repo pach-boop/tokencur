@@ -1,6 +1,6 @@
 # 0023. FOCUS 1.5: model and token properties in SkuPriceDetails
 
-- Status: Proposed (builds on ADR 0021; both wait for rules a validator runs)
+- Status: Proposed (builds on ADR 0021, accepted 2026-12-09; waits for 1.5 rules a validator runs)
 - Date: 2026-11-28
 
 ## Context
@@ -81,9 +81,9 @@ the gate pins those rules, this ADR is accepted, and the gate's
 - The export grows to 71 columns, and SkuPriceDetails grows by four keys
   per row. Values exported before do not change.
 - Until a validator reads 1.5 rules, nothing outside tokencur checks the
-  1.5 properties. The weekly `focus-watch` asks only for 1.3 and 1.4 rule
-  files, so the rename to `Conditions` does not break it, and it does
-  not report when 1.5 rules become runnable either. Adding that check is
-  for when #32 merges and the watch is rewritten for 1.5.
+  1.5 properties. The weekly `focus-watch` asks only for the 1.4 rule
+  file the gate pins, so the rename to `Conditions` does not break it,
+  and it does not report when 1.5 rules become runnable either. That
+  check comes with the gate change that runs 1.5 rules, on this branch.
 - Two branches wait now instead of one. A change to the export lands on
   `main` and is rebased through both.

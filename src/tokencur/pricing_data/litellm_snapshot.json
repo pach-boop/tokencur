@@ -1,6 +1,6 @@
 {
  "_meta": {
-  "fetched": "2026-11-24",
+  "fetched": "2026-12-08",
   "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
  },
  "models": {
@@ -356,8 +356,8 @@
    "output_cost_per_token": 1.2e-05
   },
   "daybreak-blue-latest": {
-   "cache_creation_input_token_cost": 5e-06,
-   "cache_read_input_token_cost": 4e-07,
+   "cache_creation_input_token_cost": 6.25e-06,
+   "cache_read_input_token_cost": 5e-07,
    "history": [
     {
      "cache_creation_input_token_cost": 6.25e-06,
@@ -365,11 +365,18 @@
      "input_cost_per_token": 5e-06,
      "output_cost_per_token": 3e-05,
      "until": "2026-08-23"
+    },
+    {
+     "cache_creation_input_token_cost": 5e-06,
+     "cache_read_input_token_cost": 4e-07,
+     "input_cost_per_token": 4e-06,
+     "output_cost_per_token": 2e-05,
+     "until": "2026-12-02"
     }
    ],
-   "input_cost_per_token": 4e-06,
+   "input_cost_per_token": 5e-06,
    "litellm_provider": "openai",
-   "output_cost_per_token": 2e-05
+   "output_cost_per_token": 3e-05
   },
   "daybreak-red-latest": {
    "cache_creation_input_token_cost": 1.5625e-05,
@@ -949,22 +956,43 @@
    "output_cost_per_token": 4.5e-06
   },
   "gemini-4-argon": {
-   "cache_read_input_token_cost": 1e-07,
-   "input_cost_per_token": 2e-06,
+   "cache_read_input_token_cost": 2e-07,
+   "history": [
+    {
+     "cache_read_input_token_cost": 1e-07,
+     "input_cost_per_token": 2e-06,
+     "output_cost_per_token": 1e-05,
+     "until": "2026-12-02"
+    }
+   ],
+   "input_cost_per_token": 4e-06,
    "litellm_provider": "gemini",
-   "output_cost_per_token": 1e-05
+   "output_cost_per_token": 2e-05
   },
   "gemini-4-carbon": {
-   "cache_read_input_token_cost": 1e-07,
-   "input_cost_per_token": 2e-06,
+   "cache_read_input_token_cost": 2e-07,
+   "history": [
+    {
+     "cache_read_input_token_cost": 1e-07,
+     "input_cost_per_token": 2e-06,
+     "output_cost_per_token": 1e-05,
+     "until": "2026-12-02"
+    }
+   ],
+   "input_cost_per_token": 4e-06,
    "litellm_provider": "gemini",
-   "output_cost_per_token": 1e-05
+   "output_cost_per_token": 2e-05
   },
   "gemini-4-hydrogen": {
    "cache_read_input_token_cost": 7.5e-08,
    "input_cost_per_token": 1.5e-06,
    "litellm_provider": "gemini",
    "output_cost_per_token": 7.5e-06
+  },
+  "gemini-4-live": {
+   "input_cost_per_token": 7.5e-07,
+   "litellm_provider": "gemini",
+   "output_cost_per_token": 4.5e-06
   },
   "gemini-4-neon": {
    "cache_read_input_token_cost": 1.5e-07,
@@ -1061,6 +1089,11 @@
    "output_cost_per_token": 2e-06
   },
   "gemini-nano-banana-2.1": {
+   "input_cost_per_token": 1.5e-06,
+   "litellm_provider": "gemini",
+   "output_cost_per_token": 7.5e-06
+  },
+  "gemini-nano-banana-3": {
    "input_cost_per_token": 1.5e-06,
    "litellm_provider": "gemini",
    "output_cost_per_token": 7.5e-06
@@ -1808,8 +1841,8 @@
    "output_cost_per_token": 0.00018
   },
   "gpt-5.6": {
-   "cache_creation_input_token_cost": 5e-06,
-   "cache_read_input_token_cost": 4e-07,
+   "cache_creation_input_token_cost": 6.25e-06,
+   "cache_read_input_token_cost": 5e-07,
    "history": [
     {
      "cache_creation_input_token_cost": 6.25e-06,
@@ -1817,11 +1850,18 @@
      "input_cost_per_token": 5e-06,
      "output_cost_per_token": 3e-05,
      "until": "2026-08-23"
+    },
+    {
+     "cache_creation_input_token_cost": 5e-06,
+     "cache_read_input_token_cost": 4e-07,
+     "input_cost_per_token": 4e-06,
+     "output_cost_per_token": 2e-05,
+     "until": "2026-12-02"
     }
    ],
-   "input_cost_per_token": 4e-06,
+   "input_cost_per_token": 5e-06,
    "litellm_provider": "openai",
-   "output_cost_per_token": 2e-05
+   "output_cost_per_token": 3e-05
   },
   "gpt-5.6-cyber": {
    "cache_creation_input_token_cost": 1.5625e-05,
@@ -1847,8 +1887,8 @@
    "output_cost_per_token": 1.2e-06
   },
   "gpt-5.6-sol": {
-   "cache_creation_input_token_cost": 5e-06,
-   "cache_read_input_token_cost": 4e-07,
+   "cache_creation_input_token_cost": 6.25e-06,
+   "cache_read_input_token_cost": 5e-07,
    "history": [
     {
      "cache_creation_input_token_cost": 6.25e-06,
@@ -1856,11 +1896,18 @@
      "input_cost_per_token": 5e-06,
      "output_cost_per_token": 3e-05,
      "until": "2026-08-23"
+    },
+    {
+     "cache_creation_input_token_cost": 5e-06,
+     "cache_read_input_token_cost": 4e-07,
+     "input_cost_per_token": 4e-06,
+     "output_cost_per_token": 2e-05,
+     "until": "2026-12-02"
     }
    ],
-   "input_cost_per_token": 4e-06,
+   "input_cost_per_token": 5e-06,
    "litellm_provider": "openai",
-   "output_cost_per_token": 2e-05
+   "output_cost_per_token": 3e-05
   },
   "gpt-5.6-terra": {
    "cache_creation_input_token_cost": 2.5e-06,
@@ -2027,11 +2074,20 @@
    "output_cost_per_token": 2.4e-06
   },
   "gpt-daybreak-blue-latest": {
-   "cache_creation_input_token_cost": 5e-06,
-   "cache_read_input_token_cost": 4e-07,
-   "input_cost_per_token": 4e-06,
+   "cache_creation_input_token_cost": 6.25e-06,
+   "cache_read_input_token_cost": 5e-07,
+   "history": [
+    {
+     "cache_creation_input_token_cost": 5e-06,
+     "cache_read_input_token_cost": 4e-07,
+     "input_cost_per_token": 4e-06,
+     "output_cost_per_token": 2e-05,
+     "until": "2026-12-02"
+    }
+   ],
+   "input_cost_per_token": 5e-06,
    "litellm_provider": "openai",
-   "output_cost_per_token": 2e-05
+   "output_cost_per_token": 3e-05
   },
   "gpt-daybreak-red-latest": {
    "cache_creation_input_token_cost": 1.5625e-05,

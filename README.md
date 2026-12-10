@@ -570,14 +570,15 @@ last rate), then regenerates this page from that history.
   land on the next UTC day.
 - Targets FOCUS 1.5, with its AI Model Billing properties in `SkuPriceDetails`
   ([ADR 0023](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0023-focus-1-5-ai-model-billing.md)).
-  No validator reads 1.5 rules yet, so CI checks the export with the Foundation's
-  `focus-validator` on its 1.4.0.1 rules, a prerelease pinned by hash, with nothing
+  No published validator reads 1.5 rules yet, so CI checks the export with the Foundation's
+  `focus-validator` on the 1.4.0.1 rules of the 1.4 release, pinned by hash, with nothing
   tolerated
   ([ADR 0021](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0021-focus-1-4-once-its-released-rules-run.md)),
   and unit tests check the 1.5 additions.
-  The released 1.4 rule file crashes the validator; a weekly
+  A weekly
   [focus-watch action](https://github.com/pach-boop/tokencur/blob/main/.github/workflows/focus-watch.yml)
-  opens an issue the day it runs. The text of 1.4 removes `ProviderName` and
+  opens an issue if the Foundation re-publishes those rules or the export stops passing
+  them. The text of 1.4 removes `ProviderName` and
   `PublisherName`, but its rule files still require them, so the export keeps both.
   The export is also
   cross-checked against the Foundation's official
