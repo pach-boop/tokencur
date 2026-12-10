@@ -6,8 +6,9 @@ _spec = importlib.util.spec_from_file_location("focus_watch", _SCRIPT)
 watch = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(watch)
 
+# The gate's own pin, so these tests hold whichever file it pins.
+PINNED_NAME, VERSION = watch.pinned()
 PINNED_DIGEST = f"sha256:{watch.gate.RULES_SHA256}"
-TOLERATED = sorted(watch.gate.TOLERATED)
 
 
 def _asset(name, digest="sha256:0"):
@@ -22,47 +23,56 @@ def _release(*names, prerelease=False, draft=False):
     }
 
 
-def _report(rules, failures=(), unexpected=None, passed=None, summary="Total: 1"):
+def _report(rules, failures=(), passed=None, summary="Total: 1"):
     failures = sorted(failures)
-    unexpected = failures if unexpected is None else unexpected
     return {
         "rules": rules,
         "summary": summary,
         "failures": failures,
-        "unexpected": unexpected,
-        "passed": not unexpected if passed is None else passed,
-        "last_line": "ValueError: Active-edge cycle detected; blocked nodes: [...]",
+        "unexpected": failures,
+        "passed": not failures if passed is None else passed,
+        "last_line": "KeyError: 'ApplicabilityCriteria'",
     }
 
 
-# Today's FOCUS_Spec releases, newest first, as the GitHub API lists them.
+# FOCUS_Spec releases on 2026-12-09, newest first, as the GitHub API lists them.
 RELEASES = [
-    _release("FOCUS_spec-v1_4.pdf", "model-1.4.json"),
+    _release("model-1.5.json"),
+    _release("FOCUS_spec-v1_4.pdf", "model-1.4.0.1.json", "model-1.4.json"),
     _release(
-        "model-1.3.0.1.json",
         "model-1.3.0.4.json",
-        "model-1.4.0.1.json",
+        "model-1.4.0.2.json",
         "model-1.4.json",
+        "model-1.5.json",
         prerelease=True,
     ),
-    _release("model-1.3.0.1.json", "model-1.3.json"),
+    _release("model-1.3.0.1.json"),
     _release("model-1.2.0.1.json", "model-1.2.json"),
 ]
+
+
+def test_the_pin_names_the_spec_version_its_rules_check(monkeypatch):
+    monkeypatch.setattr(watch.gate, "RULES_URL", "https://x/v1.4/model-1.4.0.1.json")
+    assert watch.pinned() == ("model-1.4.0.1.json", "1.4")
+
+    monkeypatch.setattr(watch.gate, "RULES_URL", "https://x/v1.5/model-1.5.json")
+    assert watch.pinned() == ("model-1.5.json", "1.5")
 
 
 def test_released_rules_are_picked_as_the_validator_picks_them():
     released = watch.model_assets(RELEASES)
 
     assert watch.best_asset(released, "1.3")["name"] == "model-1.3.0.1.json"
-    assert watch.best_asset(released, "1.4")["name"] == "model-1.4.json"
-    assert watch.best_asset(released, "1.5") is None
+    assert watch.best_asset(released, "1.4")["name"] == "model-1.4.0.1.json"
+    assert watch.best_asset(released, "1.5")["name"] == "model-1.5.json"
+    assert watch.best_asset(released, "1.6") is None
 
 
-def test_prerelease_rules_count_only_when_asked():
-    every = watch.model_assets(RELEASES, prereleases=True)
+def test_prerelease_rules_never_count():
+    released = watch.model_assets(RELEASES)
 
-    assert watch.best_asset(every, "1.3")["name"] == "model-1.3.0.4.json"
-    assert watch.best_asset(every, "1.4")["name"] == "model-1.4.0.1.json"
+    assert "1.4.0.2" not in released
+    assert "1.3.0.4" not in released
 
 
 def test_the_newest_release_holding_a_file_wins_and_drafts_never_count():
@@ -85,134 +95,59 @@ def test_a_version_prefix_matches_whole_components():
     assert watch.best_asset(assets, "1.3")["name"] == "model-1.3.0.10.json"
 
 
-def test_released_13_failing_only_the_tolerated_rule_is_the_expected_answer():
-    check = watch.check_released_13(
-        _asset("model-1.3.0.1.json", PINNED_DIGEST),
-        _report("model-1.3.0.1.json", TOLERATED),
+def test_the_pinned_file_passing_is_the_expected_answer():
+    check = watch.check_released(
+        _asset(PINNED_NAME, PINNED_DIGEST), _report(PINNED_NAME)
     )
 
     assert check.alert is None
-    assert check.outcome == "fails only the tolerated rule"
-
-
-def test_released_13_passing_strict_says_the_tolerance_can_go():
-    check = watch.check_released_13(
-        _asset("model-1.3.0.4.json"), _report("model-1.3.0.4.json")
-    )
-
-    assert "drop the tolerated rule" in check.alert
     assert check.outcome.startswith("passes")
+    assert check.name == f"{VERSION} released, nothing tolerated"
 
 
-def test_a_new_released_13_file_with_the_same_outcome_asks_to_repin():
-    check = watch.check_released_13(
-        _asset("model-1.3.0.2.json", "sha256:other"),
-        _report("model-1.3.0.2.json", TOLERATED),
+def test_a_new_released_file_that_passes_asks_to_repin():
+    check = watch.check_released(
+        _asset(PINNED_NAME, "sha256:other"), _report(PINNED_NAME)
     )
 
+    assert "not the file the gate pins" in check.alert
     assert "pin the gate to the new file" in check.alert
 
 
-def test_released_13_failing_another_rule_needs_a_look():
-    failures = [*TOLERATED, "CAU-BilledCost-C-001-M"]
-    check = watch.check_released_13(
-        _asset("model-1.3.0.1.json", PINNED_DIGEST),
-        _report("model-1.3.0.1.json", failures),
+def test_a_failing_rule_needs_a_look():
+    check = watch.check_released(
+        _asset(PINNED_NAME, PINNED_DIGEST),
+        _report(PINNED_NAME, ["CAU-BilledCost-C-001-M"]),
     )
 
-    assert "CAU-BilledCost-C-001-M" in check.alert
+    assert "CAU-BilledCost-C-001-M: the export needs a look" in check.alert
 
 
-def test_released_13_that_does_not_run_is_reported():
-    check = watch.check_released_13(_asset("model-1.3.0.1.json", PINNED_DIGEST), None)
-
-    assert "does not run" in check.alert
-
-
-def test_released_14_crashing_the_validator_is_the_expected_answer():
-    check = watch.check_released_14(
-        _asset("model-1.4.json"), _report("model-1.4.json", summary=None), branch=True
+def test_a_validator_that_does_not_run_is_reported():
+    crashed = watch.check_released(
+        _asset(PINNED_NAME, PINNED_DIGEST), _report(PINNED_NAME, summary=None)
     )
+    unrun = watch.check_released(_asset(PINNED_NAME, PINNED_DIGEST), None)
 
-    assert check.alert is None
-    assert "Active-edge cycle" in check.outcome
-
-
-def test_released_14_passing_says_the_branch_can_be_merged():
-    check = watch.check_released_14(
-        _asset("model-1.4.0.2.json"), _report("model-1.4.0.2.json"), branch=True
-    )
-
-    assert "can be merged" in check.alert
+    assert "does not run" in crashed.alert
+    assert "ApplicabilityCriteria" in crashed.alert
+    assert "the gate did not run" in unrun.alert
 
 
-def test_released_14_running_but_failing_asks_to_update_the_branch():
-    check = watch.check_released_14(
-        _asset("model-1.4.0.2.json"),
-        _report("model-1.4.0.2.json", ["CAU-InvoiceDetailId-C-000-C"]),
-        branch=True,
-    )
+def test_no_released_file_is_reported():
+    check = watch.check_released(None, None)
 
-    assert "CAU-InvoiceDetailId-C-000-C: update the branch" in check.alert
-
-
-def test_a_missing_branch_is_reported_once():
-    checks = [
-        watch.check_released_13(
-            _asset("model-1.3.0.1.json", PINNED_DIGEST),
-            _report("model-1.3.0.1.json", TOLERATED),
-        ),
-        watch.check_released_14(_asset("model-1.4.json"), None, branch=False),
-        watch.check_branch_gate(None, None, branch=False),
-    ]
-
-    assert watch.render(checks, "2.2.1").count("branch is missing") == 1
-
-
-def test_the_branch_gate_passing_on_the_newest_prerelease_is_the_expected_answer():
-    check = watch.check_branch_gate(
-        _asset("model-1.4.0.1.json"), _report("model-1.4.0.1.json"), branch=True
-    )
-
-    assert check.alert is None
-
-
-def test_a_newer_prerelease_asks_to_validate_the_branch_on_it():
-    check = watch.check_branch_gate(
-        _asset("model-1.4.0.2.json"), _report("model-1.4.0.1.json"), branch=True
-    )
-
-    assert "`model-1.4.0.2.json`" in check.alert
-
-
-def test_a_failing_branch_gate_is_reported():
-    failing = _report("model-1.4.0.1.json", ["CAU-InvoiceId-C-001-M"])
-
-    check = watch.check_branch_gate(_asset("model-1.4.0.1.json"), failing, branch=True)
-    unrun = watch.check_branch_gate(_asset("model-1.4.0.1.json"), None, branch=True)
-
-    assert "CAU-InvoiceId-C-001-M" in check.alert
-    assert "did not run" in unrun.alert
+    assert check.alert == f"No released {VERSION} rule file found."
 
 
 def test_a_gate_that_wrote_no_verdict_says_why():
     # 2026-11-02: the Foundation re-published the pinned 1.4.0.1 file, and
-    # the branch's gate stopped before the validator, writing no verdict.
+    # the gate stopped before the validator, writing no verdict.
     why = "the pinned rule file changed: sha256 9913fc8a, pinned 6ebcae49"
 
-    branch = watch.check_branch_gate(None, None, branch=True, error=why)
-    released_14 = watch.check_released_14(
-        _asset("model-1.4.json"), None, branch=True, error=why
-    )
-    released_13 = watch.check_released_13(
-        _asset("model-1.3.0.1.json", PINNED_DIGEST), None, error=why
-    )
+    check = watch.check_released(_asset(PINNED_NAME, PINNED_DIGEST), None, error=why)
 
-    assert branch.alert == f"The `focus-1.4` branch's own gate did not run: {why}."
-    assert why in released_14.alert
-    assert why in released_13.alert
-    # With nothing printed, the old wording stands.
-    assert watch.check_branch_gate(None, None, branch=True).outcome == "did not run"
+    assert why in check.alert
 
 
 def test_the_marker_names_the_set_of_answers():

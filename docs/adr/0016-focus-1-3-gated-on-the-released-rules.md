@@ -1,6 +1,6 @@
 # 0016. Target FOCUS 1.3, gated by the Foundation's validator on its released rules
 
-- Status: Accepted (supersedes ADR 0003)
+- Status: Superseded by [ADR 0021](0021-focus-1-4-once-its-released-rules-run.md) on 2026-12-09 (it superseded ADR 0003)
 - Date: 2026-10-15
 
 ## Context
