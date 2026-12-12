@@ -1,7 +1,7 @@
 """Conformance gate: run the FinOps Foundation validator on our export.
 
-Exports one FOCUS CSV holding these datasets and runs ``focus-validator``
-against spec 1.4:
+Exports one FOCUS 1.5 CSV holding these datasets and runs
+``focus-validator`` against the 1.4 rules (see below):
 
 - hand-built records for edge dates (a December charge, whose billing
   period ends in the next year), and
@@ -19,12 +19,17 @@ against spec 1.4:
   ContractedCost, EffectiveCost and BilledCost sit below ListCost pass too.
 
 The rules are the Foundation's 1.4.0.1 rule file from the 1.4 release,
-the one focus-validator picks for 1.4 (ADR 0021). The gate fetches the
-file, checks its SHA-256 and runs the validator on it offline
-(``--block-download``), so a re-published rule file cannot change the
-verdict unseen. The validator is told which
-features tokencur's data has (applicability criteria); rules for
-features it lacks are skipped, as the spec makes them conditional.
+the one focus-validator picks for 1.4 (ADR 0021). No published validator
+reads 1.5 rules yet: their file renames ``ApplicabilityCriteria`` to
+``Conditions``, and focus-validator, 2.3.0 included, stops on the missing
+key before checking anything. So this branch, which exports 1.5, runs on
+the 1.4 rules its export still has to pass, and the 1.5 additions are
+checked by the unit tests (ADR 0023). The gate fetches the file, checks
+its SHA-256 and runs the validator on it offline (``--block-download``),
+so a re-published rule file cannot change the verdict unseen. The
+validator is told which features tokencur's data has (applicability
+criteria); rules for features it lacks are skipped, as the spec makes
+them conditional.
 
 Passes when every rule passes: nothing is tolerated.
 
@@ -62,6 +67,8 @@ RULES_URL = (
     "/releases/download/v1.4/model-1.4.0.1.json"
 )
 RULES_SHA256 = "9913fc8a29e64134c5ffb07449c6195fa8cd8c5d6657765359c42811faa81800"
+# The spec version the rules check: 1.4 until a validator reads 1.5 rules.
+RULES_VERSION = "1.4"
 # What tokencur's data has, in the validator's terms.
 APPLICABILITY_CRITERIA = (
     "ACCOUNT_NAMING_SUPPORTED",  # billing accounts have names
@@ -198,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--data-file",
                 str(data_file),
                 "--validate-version",
-                FOCUS_VERSION,
+                RULES_VERSION,
                 "--rule-set-path",
                 str(rules),
                 "--block-download",
@@ -236,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(output[-3000:])
         return 1
-    print(f"FOCUS {FOCUS_VERSION} conformance gate: PASS")
+    print(f"FOCUS {FOCUS_VERSION} export, {RULES_VERSION} rules: conformance gate PASS")
     return 0
 
 

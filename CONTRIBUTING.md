@@ -54,7 +54,9 @@ and installs the wheel. Leaked file or database handles fail the suite.
 
 The FOCUS conformance gate runs the FinOps Foundation's own validator
 (Python 3.12+) on the 1.4.0.1 rules of the FOCUS 1.4 release, which it
-downloads and checks against a pinned SHA-256 (ADR 0021):
+downloads and checks against a pinned SHA-256 (ADR 0021). The export is
+FOCUS 1.5; no published validator reads 1.5 rules yet, so its additions
+are checked by the unit tests (ADR 0023):
 
 ```bash
 pip install focus-validator==2.3.0 pyarrow==26.0.1
