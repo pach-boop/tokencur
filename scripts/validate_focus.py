@@ -19,12 +19,12 @@ Exports one FOCUS 1.5 CSV holding these datasets and runs
   ContractedCost, EffectiveCost and BilledCost sit below ListCost pass too.
 
 The rules are the Foundation's 1.4.0.1 rule file from the 1.4 release,
-the one focus-validator picks for 1.4 (ADR 0021). No published validator
-reads 1.5 rules yet: their file renames ``ApplicabilityCriteria`` to
-``Conditions``, and focus-validator, 2.3.0 included, stops on the missing
-key before checking anything. So this branch, which exports 1.5, runs on
-the 1.4 rules its export still has to pass, and the 1.5 additions are
-checked by the unit tests (ADR 0023). The gate fetches the file, checks
+the one focus-validator picks for 1.4 (ADR 0021). No released validator
+reads 1.5 rules yet: their file names applicability ``Conditions``, and
+focus-validator 2.3.0 stops on the missing ``ApplicabilityCriteria`` key
+before checking anything (focus_validator#212; the fix is #215). So the
+1.5 export runs on the 1.4 rules it still has to pass, and the 1.5
+additions are checked by the unit tests (ADR 0023). The gate fetches the file, checks
 its SHA-256 and runs the validator on it offline (``--block-download``),
 so a re-published rule file cannot change the verdict unseen. The
 validator is told which features tokencur's data has (applicability

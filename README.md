@@ -20,9 +20,9 @@ after the agents delete their logs.
 - **AI cost management is the #1 skill gap in FinOps** (State of FinOps 2026: 98% of
   organizations now manage AI spend).
 - **FOCUS already supports tokens** — the spec has columns for token/credit-based billing,
-  with OpenAI usage as an official example. FOCUS 1.5, a candidate recommendation due for
-  ratification in December 2026, adds AI Model Billing: the model, the token direction and
-  the cache interaction as FOCUS-defined SKU price properties.
+  with OpenAI usage as an official example. FOCUS 1.5, ratified in December 2026, adds AI
+  Model Billing: the model, the token direction and the cache interaction as FOCUS-defined
+  SKU price properties.
 - **Bills convert to FOCUS now; what bills miss does not.** Open tools turn a provider's cost API
   or a proxy's spend into FOCUS 1.2:
   [focus-exporter](https://pkg.go.dev/github.com/baselinehq/focus-exporter) for Anthropic,
@@ -570,7 +570,8 @@ last rate), then regenerates this page from that history.
   land on the next UTC day.
 - Targets FOCUS 1.5, with its AI Model Billing properties in `SkuPriceDetails`
   ([ADR 0023](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0023-focus-1-5-ai-model-billing.md)).
-  No published validator reads 1.5 rules yet, so CI checks the export with the Foundation's
+  No released validator reads 1.5 rules yet (a fix is submitted upstream, and with it the export
+  passes the released 1.5 rules), so CI checks the export with the Foundation's
   `focus-validator` on the 1.4.0.1 rules of the 1.4 release, pinned by hash, with nothing
   tolerated
   ([ADR 0021](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0021-focus-1-4-once-its-released-rules-run.md)),

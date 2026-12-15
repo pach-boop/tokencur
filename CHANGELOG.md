@@ -29,10 +29,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   Output alone, cache reads Input/Read and cache writes Input/Write.
   `x_TokenType` and `x_CacheTtl` stay. 1.5's four new columns
   (`AllocatedServiceName`, `PrincipalId`, `CredentialId`, `RequesterDetails`)
-  are explicit nulls: 71 columns. No validator reads 1.5 rules yet (the rule
-  file renames `ApplicabilityCriteria` to `Conditions`), so the gate keeps
-  the 1.4.0.1 rules, which the export still passes, 351 rules and none
-  failing.
+  are explicit nulls: 71 columns. 1.5 was ratified on 2026-12-03, but no
+  released validator reads its rule file yet: `focus-validator` 2.3.0 stops
+  on the key renamed to `Conditions` (a fix is submitted upstream). So the
+  gate keeps the 1.4.0.1 rules, which the export still passes, 351 rules
+  and none failing; with that fix, it passes the released 1.5 rules too,
+  360 and none failing.
 - **The README's "Why" says what tokencur adds now that bills convert.** Open
   tools turn a provider's cost API or a proxy's spend into FOCUS; tokencur
   starts from the agents' own logs, so it also sees usage on a subscription
