@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-15
+
 ### Changed
 
 - **tokencur targets FOCUS 1.4** (ADR 0021, superseding ADR 0016). CI fails
