@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-22
+
 ### Changed
 
 - **`tokencur limits` costs what is new, not the whole history** (ADR 0024).
