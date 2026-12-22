@@ -23,6 +23,7 @@ from tokencur.pricing import (
     Estimate,
     add_up,
     provenance,
+    proxy_for,
     record_cost_usd,
     value_or_estimate,
 )
@@ -42,7 +43,8 @@ def summarize(
     user) adds the totals converted at that rate. ``charges`` (billed by
     providers: real money) get their own total, never added to showback.
     A model without a published price is in no total: its calls are counted
-    apart, with an estimate where an older relative allows one."""
+    apart, with an estimate where an older relative allows one. The curated
+    card's proxy rates are in the totals, and named (ADR 0002)."""
     by_model: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     by_day: dict[str, float] = defaultdict(float)
     by_source: dict[str, float] = defaultdict(float)
@@ -131,6 +133,10 @@ def summarize(
             )
         if fx:
             lines.append(_converted(billed, fx))
+    for model, agg in sorted(by_model.items()):
+        if stand_in := proxy_for(model):
+            estimate = Estimate(model, stand_in, int(agg["calls"]), agg["cost"])
+            lines.append(f"estimate, in the totals above: {estimate}")
     if unpriced:
         pairs = ", ".join(f"{m} x{n}" for m, n in sorted(unpriced.items()))
         lines.append(f"unpriced usage (model not in rate card): {pairs}")

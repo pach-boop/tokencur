@@ -137,7 +137,7 @@ RATE_CARD: dict[str, ModelRates] = {
 
 #: Card entries without a published price of their own, and the model
 #: whose list rates stand in. They count in every total (ADR 0002), so
-#: the price page has to say what they are.
+#: the price page and the report have to say what they are.
 RATE_CARD_PROXIES = {"kimi-k2.7-code-highspeed": "kimi-k2.6"}
 
 #: Rates the curated card held before a price move, per model, oldest
@@ -270,7 +270,7 @@ def rates_for(model: str, on: date | None = None) -> ModelRates | None:
     current rate.
     """
     bare = model.split("/")[-1]
-    base = _DATE_SUFFIX.sub("", bare)
+    base = _alias(model)
     if base in RATE_CARD:
         return _in_force(RATE_CARD[base], RATE_CARD_HISTORY.get(base, ()), on)
     rates, history = _snapshot()
@@ -278,6 +278,18 @@ def rates_for(model: str, on: date | None = None) -> ModelRates | None:
         if key in rates:
             return _in_force(rates[key], history.get(key, ()), on)
     return None
+
+
+def _alias(model: str) -> str:
+    """A model id without its vendor prefix and its date, as the curated
+    card names it."""
+    return _DATE_SUFFIX.sub("", model.split("/")[-1])
+
+
+def proxy_for(model: str) -> str:
+    """The model whose list rates stand in for one the card holds without
+    a published price; "" for every other model."""
+    return RATE_CARD_PROXIES.get(_alias(model), "")
 
 
 def _in_force(current: ModelRates, history: History, on: date | None) -> ModelRates:

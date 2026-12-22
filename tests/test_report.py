@@ -59,6 +59,24 @@ def test_an_estimate_has_its_own_line_and_stays_out_of_every_total():
     assert out.count("claude-opus-4-9") == 2  # those two lines and no table row
 
 
+def test_a_proxy_rate_in_the_totals_is_named():
+    """The card values one Kimi alias at another model's rates (ADR 0002):
+    that counts, and the report says which part of the total it is."""
+    kimi = "moonshot-ai/kimi-k2.7-code-highspeed"
+    records = [
+        _record("claude-opus-4-8", input_tokens=1_000_000),  # $5.00 at list
+        _record(kimi, output_tokens=1_000_000),  # $4.00 at kimi-k2.6's
+        _record(kimi, output_tokens=2_000_000),
+    ]
+
+    out = summarize(records)
+
+    assert "API-EQUIVALENT TOTAL (showback): $17.00" in out
+    assert out.endswith(
+        f"estimate, in the totals above: {kimi} x2 at kimi-k2.6 rates, $12.00"
+    )
+
+
 def test_summarize_counts_undated_usage_under_its_own_label():
     """Undated usage is real usage: it stays in the total, listed as
     undated rather than under an empty or invented day."""
