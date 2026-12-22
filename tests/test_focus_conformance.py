@@ -5,7 +5,8 @@ row tokencur writes (``scripts/validate_focus.py``). It skips each rule it
 cannot decide from the data alone, 379 of 730, and a green run hid a wrong
 BilledCost (ADR 0027). These tests check, on that same sample, the skipped
 rules that tokencur's rows could break. A quoted rule is the text of the
-specification, tag v1.5; docs/focus-conformance.md lists them all.
+specification, tag v1.5; docs/focus-conformance.md lists them all, and the
+ones the export does not meet.
 """
 
 import csv
@@ -17,7 +18,10 @@ from pathlib import Path
 
 import pytest
 
-_SCRIPT = Path(__file__).parent.parent / "scripts/validate_focus.py"
+from tokencur.focus import FOCUS_COLUMNS
+
+_ROOT = Path(__file__).parent.parent
+_SCRIPT = _ROOT / "scripts/validate_focus.py"
 _spec = importlib.util.spec_from_file_location("validate_focus", _SCRIPT)
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)
@@ -54,6 +58,17 @@ def test_the_sample_has_every_kind_of_row(rows):
     assert shares == {True, False}  # usage a fee covers, and usage none does
     # Cycles whose fee went unused have a usage row of their own.
     assert {row["ChargeCategory"] for row in _of(rows, FEES)} == {"Purchase", "Usage"}
+
+
+def test_the_conformance_page_covers_every_column_and_names_real_tests():
+    """The page says who checks each rule: a column it leaves out, or a
+    test that is gone, would make it untrue."""
+    page = (_ROOT / "docs/focus-conformance.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"`([^`\n]+)`", page))
+    assert set(FOCUS_COLUMNS) - named == set()
+    assert {name for name in named if name.startswith("test_")} <= set(globals())
+    files = [name for name in named if name.startswith("tests/")]
+    assert files and all((_ROOT / name).is_file() for name in files)
 
 
 # --- the four costs ----------------------------------------------------------

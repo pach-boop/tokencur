@@ -107,3 +107,9 @@ rows add up to more than was billed.
 OpenAI's report also states a quantity and its unit now, when it is split
 by line item. They are not read yet: those lines are still stated over
 their period.
+
+[ADR 0027](0027-billed-cost-is-what-was-billed.md) also puts the workspace
+or project, the user or service account and the API key of a line in
+`SubAccountId`, `PrincipalId` and `CredentialId`. No new field was needed:
+a line's record id already has everything it is split by. Its model or line
+item is no longer a `ResourceId`.

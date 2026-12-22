@@ -93,3 +93,15 @@ above.
   by hand. The weekly `focus-watch` asks only for the 1.4 rule file the
   gate pins, so it does not report when a release reads 1.5 rules:
   focus_validator#215 and the release after it are where that shows.
+
+## Update 2026-12-21
+
+[ADR 0027](0027-billed-cost-is-what-was-billed.md) read these rules again
+against every kind of row and changed three things:
+
+- Input is "Uncached" only where the log and the price list both count
+  cache writes apart. Codex's input can hold tokens that were written to
+  the cache, so it has no `TokenCacheAction`.
+- `PrincipalId`, `CredentialId` and `RequesterDetails` are filled on the
+  lines of a cost report that names who made the requests.
+- Those lines carry `ModelId` and `ModelDeveloper` when they name a model.

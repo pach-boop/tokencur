@@ -45,3 +45,12 @@ cost that, which is the conflation ADR 0001 exists to prevent.
 - RunPod's rows mix GPU time and disk in one amount; the split is not in
   the export, so the description names the disk size and the quantity
   is GPU hours.
+
+## Update 2026-12-21
+
+[ADR 0027](0027-billed-cost-is-what-was-billed.md) changes the columns of
+RunPod's rows. They draw on credits bought beforehand, and FOCUS bills the
+purchase of the credits, not what draws on them: `BilledCost` is 0, and the
+amount is in `EffectiveCost`, `ListCost` and `ContractedCost`. A charge
+with no usage in the bill has a unit price now, over the hours of its
+period, because FOCUS wants one on every usage row.
