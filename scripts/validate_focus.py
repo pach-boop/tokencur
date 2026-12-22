@@ -18,7 +18,8 @@ Exports one FOCUS 1.5 CSV holding these datasets and runs
   Anthropic and OpenAI charges from fixtures in their documented shapes
   (AI rows, some with a list price above the billed amount);
 - subscription fees declared for part of that usage, so purchase rows,
-  the usage they cover and usage nothing covers are all in the file; and
+  the usage they cover, cycles that went unused and usage nothing covers
+  are all in the file; and
 - the hand-built records again under negotiated discounts, so rows where
   ContractedCost sits below ListCost pass too.
 
@@ -66,7 +67,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from tokencur.export import export_csv
-from tokencur.fees import declared_fees, fee_rates
+from tokencur.fees import declared_fees, fee_rates, mark_unused
 from tokencur.focus import FOCUS_VERSION
 from tokencur.ingest import ai_cost, claude_code, codex, kimi_code, runpod
 from tokencur.records import UsageRecord
@@ -105,6 +106,8 @@ PLANS = {
         "Codex CLI": [{"monthly_usd": 20, "from": "2026-01-31", "until": "2026-09-01"}],
     }
 }
+# The day the sample is exported: the last cycle above is in progress.
+TODAY = date(2026, 12, 31)
 FIXTURES = Path(__file__).parent.parent / "tests" / "fixtures"
 
 
@@ -194,10 +197,10 @@ def write_sample(path: Path) -> int:
     ]
     # One per id, as the ledger keeps them: API v1 and v2 share a pod's day.
     charges = list({(c.source, c.record_id): c for c in charges}.values())
-    fees, _ = declared_fees(PLANS, today=date(2026, 12, 31))
-    rows = export_csv(
-        records, path, charges=charges, fees=fees, fee_rates=fee_rates(fees, records)
-    )
+    fees, _ = declared_fees(PLANS, TODAY)
+    rates = fee_rates(fees, records)
+    fees = mark_unused(fees, rates, TODAY)
+    rows = export_csv(records, path, charges=charges, fees=fees, fee_rates=rates)
     discounted = path.with_name("discounted.csv")
     rows += export_csv(_synthetic_records(), discounted, DISCOUNTS)
     with path.open("a", encoding="utf-8", newline="") as out:

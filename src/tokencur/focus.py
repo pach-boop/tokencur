@@ -322,13 +322,19 @@ def fee_rows(fees: Iterable[SubscriptionFee]) -> Iterator[dict]:
     charges: the cost shows up in the usage rows it covers, so summing
     either column counts the money once. InvoiceId is null because the
     plans file has no invoice number.
+
+    A cycle that ended with no usage to carry its fee has a second row for
+    it, billed at 0 and with the fee as its EffectiveCost: FOCUS writes the
+    unused part of a prepaid contract that way.
     """
     for fee in fees:
         provider = provider_for(fee.source)
         service = _SERVICE_BY_SOURCE.get(fee.source, fee.source)
         sku = f"{fee.source}/subscription"
+        # Each price of the plan is a price point of the same SKU.
+        sku_price = f"{sku}/{fee.amount_usd:.2f}-usd-a-month"
         start, end = (f"{day.isoformat()}T00:00:00Z" for day in (fee.start, fee.end))
-        yield {
+        purchase = {
             **_NOT_APPLICABLE,
             "BilledCost": fee.amount_usd,
             "EffectiveCost": 0.0,
@@ -377,12 +383,27 @@ def fee_rows(fees: Iterable[SubscriptionFee]) -> Iterator[dict]:
             "SkuId": sku,
             "SkuMeter": "subscription",
             "SkuPriceDetails": None,
-            # Each price of the plan is a price point of the same SKU.
-            "SkuPriceId": f"{sku}/{fee.amount_usd:.2f}-usd-a-month",
+            "SkuPriceId": sku_price,
             "SubAccountId": None,
             "SubAccountName": None,
             "SubAccountType": None,
         }
+        yield purchase
+        if fee.unused:
+            yield {
+                **purchase,
+                "BilledCost": 0.0,
+                "EffectiveCost": fee.amount_usd,
+                "PricingCurrencyEffectiveCost": fee.amount_usd,
+                "ChargeCategory": "Usage",
+                "ChargeDescription": f"{service} subscription, unused: no priced "
+                f"usage recorded for {fee.start} to {fee.end}",
+                "ChargeFrequency": "One-Time",
+                "ConsumedQuantity": 0.0,  # FOCUS wants one on every usage row
+                "ConsumedUnit": "Tokens",
+                # FOCUS allows a SKU price one ChargeCategory.
+                "SkuPriceId": f"{sku_price}/unused",
+            }
 
 
 def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:

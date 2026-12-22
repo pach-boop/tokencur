@@ -34,7 +34,7 @@ from tokencur import (
     sources,
 )
 from tokencur.export import export_csv
-from tokencur.fees import declared_fees, fee_rates
+from tokencur.fees import declared_fees, fee_rates, mark_unused
 from tokencur.focus import FOCUS_COLUMNS, undated_count, unpriced_models
 from tokencur.ingest import ai_cost, claude_code, github_ci, runpod
 from tokencur.pricing import ConfigError, load_discounts, provenance
@@ -443,8 +443,13 @@ def _export(args: argparse.Namespace) -> int:
     if history is None:
         return 1
     records = in_period(history, args.since, args.until)
+    # A fee is shared over its whole cycle, whatever days are exported.
+    rates = fee_rates(fees, history)
     billed = in_period(
-        fees, args.since, args.until, when=lambda fee: fee.start.isoformat()
+        mark_unused(fees, rates),
+        args.since,
+        args.until,
+        when=lambda fee: fee.start.isoformat(),
     )
     rows = export_csv(
         records,
@@ -452,8 +457,7 @@ def _export(args: argparse.Namespace) -> int:
         discounts,
         _charges(args),
         billed,
-        # A fee is shared over its whole cycle, whatever days are exported.
-        fee_rates(fees, history),
+        rates,
         args.columns,
     )
     print(
@@ -467,6 +471,13 @@ def _export(args: argparse.Namespace) -> int:
             f"declared in {home_relative((args.plans or limits.user_plans_path()).absolute())}",
             file=sys.stderr,
         )
+        unused = [fee.amount_usd for fee in billed if fee.unused]
+        if unused:
+            print(
+                f"unused: ${sum(unused):,.2f}, with no priced usage recorded in "
+                f"{len(unused)} of those cycles",
+                file=sys.stderr,
+            )
     else:
         print(
             "no subscription fee declared (--plans FILE): usage rows have "

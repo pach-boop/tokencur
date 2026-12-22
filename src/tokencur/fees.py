@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from calendar import monthrange
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from itertools import count
 
@@ -34,7 +35,7 @@ def declared_fees(
     billing date: it gets no cycle rather than an invented one, as does a
     plan for an agent tokencur does not read.
     """
-    today = today or datetime.now(UTC).date()
+    today = today or _today()
     fees: list[SubscriptionFee] = []
     left_out: list[str] = []
     for service, plans in plans_of(subscriptions).items():
@@ -64,7 +65,7 @@ def fee_rates(
     their value at list price, so the shares add up to the fee. That needs
     every record of the cycle: pass the full history, not the days being
     exported. A cycle with no priced usage has nothing to spread its fee
-    over, and plans that overlap add up.
+    over (see ``mark_unused``), and plans that overlap add up.
     """
     value: dict[tuple[str, date], float] = defaultdict(float)
     for record in records:
@@ -82,6 +83,37 @@ def fee_rates(
         for key in covered:
             rates[key] += fee.amount_usd / total
     return dict(rates)
+
+
+def mark_unused(
+    fees: Iterable[SubscriptionFee],
+    rates: Mapping[tuple[str, date], float],
+    today: date | None = None,
+) -> list[SubscriptionFee]:
+    """The fees, with ``unused`` set on those of a cycle that ended with no
+    usage to carry them, given their ``fee_rates``.
+
+    That money was spent all the same, and FOCUS wants the unused part of a
+    prepayment on a row of its own. It is all or nothing: tokencur does not
+    know how much usage a plan includes, so a cycle with any usage counts as
+    used, and one in progress can still see some.
+    """
+    today = today or _today()
+    return [
+        replace(
+            fee,
+            unused=fee.end <= today
+            and not any(
+                source == fee.source and fee.start <= day < fee.end
+                for source, day in rates
+            ),
+        )
+        for fee in fees
+    ]
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
 
 
 def _terms(service: str, plan: dict) -> tuple[float, date | None, date | None]:

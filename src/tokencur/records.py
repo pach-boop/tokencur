@@ -109,6 +109,7 @@ class SubscriptionFee:
     start: date  # first UTC day of the cycle
     end: date  # first UTC day after it
     amount_usd: float
+    unused: bool = False  # the cycle ended with no usage to carry the fee
 
 
 @dataclass(frozen=True, slots=True)

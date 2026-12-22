@@ -52,6 +52,8 @@ def test_the_sample_has_every_kind_of_row(rows):
     }
     shares = {float(row["EffectiveCost"]) > 0 for row in _of(rows, USAGE)}
     assert shares == {True, False}  # usage a fee covers, and usage none does
+    # Cycles whose fee went unused have a usage row of their own.
+    assert {row["ChargeCategory"] for row in _of(rows, FEES)} == {"Purchase", "Usage"}
 
 
 # --- the four costs ----------------------------------------------------------
@@ -61,16 +63,17 @@ def test_billed_cost_is_only_what_was_invoiced(rows):
     """BilledCost "MUST reflect amounts as invoiced by the
     InvoiceIssuerName, not estimated or inferred values", and "MUST be 0
     for charges that are fully covered by one or more covering charges"."""
-    for row in _of(rows, USAGE, CREDITS):
-        assert float(row["BilledCost"]) == 0
-    for row in _of(rows, FEES, REPORTS):
-        assert float(row["BilledCost"]) > 0
+    for row in _of(rows, USAGE, CREDITS, FEES, REPORTS):
+        invoiced = (
+            row["ChargeCategory"] == "Purchase" or row["BillingAccountType"] == REPORTS
+        )
+        assert (float(row["BilledCost"]) > 0) == invoiced
 
 
 def test_effective_cost_equals_billed_cost_where_nothing_covers_the_charge(rows):
     """EffectiveCost "MUST equal BilledCost when ChargeCategory is "Usage"
     and the charge is not covered by other eligible charges"."""
-    fees = _of(rows, FEES)
+    fees = _purchases(rows)
     for row in _of(rows, USAGE):
         covered = any(_covers(fee, row) for fee in fees)
         assert covered or row["EffectiveCost"] == row["BilledCost"]
@@ -81,8 +84,8 @@ def test_effective_cost_equals_billed_cost_where_nothing_covers_the_charge(rows)
 def test_a_purchase_that_covers_usage_has_no_effective_cost(rows):
     """EffectiveCost "MUST be 0 when ChargeCategory is "Purchase" and the
     purchase is intended to cover related eligible charges"."""
-    purchases = [row for row in rows if row["ChargeCategory"] == "Purchase"]
-    assert purchases == _of(rows, FEES)
+    purchases = _purchases(rows)
+    assert {row["BillingAccountType"] for row in purchases} == {FEES}
     for row in purchases:
         assert float(row["EffectiveCost"]) == 0
 
@@ -91,15 +94,27 @@ def test_covered_usage_costs_what_was_billed_to_cover_it(rows):
     """ "The sum of EffectiveCost across all related covering and covered
     charges MUST equal the sum of BilledCost across the same set of
     charges, within the charge period of the covering charges"."""
-    checked = 0
-    for fee in _of(rows, FEES):
-        covered = [
-            float(row["EffectiveCost"]) for row in _of(rows, USAGE) if _covers(fee, row)
-        ]
-        if any(covered):
-            assert sum(covered) == pytest.approx(float(fee["BilledCost"]))
-            checked += 1
-    assert checked >= 2
+    usage = [row for row in _of(rows, USAGE, FEES) if row["ChargeCategory"] == "Usage"]
+    for fee in _purchases(rows):
+        costs = sum(float(row["EffectiveCost"]) for row in usage if _covers(fee, row))
+        if fee["ChargePeriodEnd"] > gate.TODAY.isoformat():
+            assert costs == 0  # in progress, with no usage yet to carry its fee
+        else:
+            assert costs == pytest.approx(float(fee["BilledCost"]))
+
+
+def test_a_fee_nobody_used_has_a_row_that_says_so(rows):
+    """The dataset "MUST include charges representing unused portions of a
+    commitment when the commitment is not fully utilized"."""
+    unused = [row for row in _of(rows, FEES) if row["ChargeCategory"] == "Usage"]
+    for row in unused:
+        assert (float(row["BilledCost"]), float(row["ConsumedQuantity"])) == (0, 0)
+        assert float(row["EffectiveCost"]) == float(row["ListCost"]) > 0
+        assert not any(_covers(row, call) for call in _of(rows, USAGE))
+
+
+def _purchases(rows) -> list[dict[str, str]]:
+    return [row for row in rows if row["ChargeCategory"] == "Purchase"]
 
 
 def _covers(fee: dict[str, str], row: dict[str, str]) -> bool:

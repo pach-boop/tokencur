@@ -10,7 +10,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tokencur import cli, sources
-from tokencur.fees import declared_fees, fee_rates
+from tokencur.fees import declared_fees, fee_rates, mark_unused
 from tokencur.focus import FOCUS_COLUMNS, fee_rows, to_focus_rows
 from tokencur.ingest import claude_code
 from tokencur.pricing import ConfigError
@@ -167,6 +167,41 @@ def test_plans_that_overlap_add_up_and_unused_cycles_cover_nothing():
     assert [row["EffectiveCost"] for row in rows] == pytest.approx([60.0, 60.0])
 
 
+def test_a_cycle_that_ended_with_no_usage_is_exported_as_unused():
+    """Its money was spent all the same: FOCUS puts the unused part of a
+    prepaid contract in the EffectiveCost of a usage row billed at 0."""
+    cycles = [date(2026, month, 1) for month in (9, 10, 11, 12)]
+    fees = [
+        SubscriptionFee("claude-code", start, end, 100.0)
+        for start, end in zip(cycles, [*cycles[1:], date(2027, 1, 1)], strict=True)
+    ]
+    records = [_call("2026-10-15"), _call("2026-09-15", source="kimi-code")]
+
+    fees = mark_unused(fees, fee_rates(fees, records), TODAY)
+
+    # October was used, and December has not ended.
+    assert [fee.unused for fee in fees] == [True, False, True, False]
+    # A cycle's end is the first day after it: by then it has ended.
+    ended = SubscriptionFee("codex", date(2026, 11, 21), TODAY, 20.0)
+    assert mark_unused([ended], {}, TODAY)[0].unused
+    purchase, unused = fee_rows(fees[:1])
+    assert set(unused) == set(FOCUS_COLUMNS)
+    assert (purchase["BilledCost"], purchase["EffectiveCost"]) == (100.0, 0.0)
+    assert (unused["BilledCost"], unused["EffectiveCost"]) == (0.0, 100.0)
+    assert unused["PricingCurrencyEffectiveCost"] == 100.0
+    assert (unused["ChargeCategory"], unused["ChargeFrequency"]) == (
+        "Usage",
+        "One-Time",
+    )
+    assert (unused["ConsumedQuantity"], unused["ConsumedUnit"]) == (0.0, "Tokens")
+    assert unused["SkuId"] == purchase["SkuId"]
+    assert unused["SkuPriceId"] != purchase["SkuPriceId"]
+    assert (
+        "no priced usage recorded for 2026-09-01 to 2026-10-01"
+        in (unused["ChargeDescription"])
+    )
+
+
 def test_a_fee_is_a_purchase_that_covers_the_usage():
     fee = SubscriptionFee("claude-code", date(2026, 10, 2), date(2026, 11, 2), 100.0)
 
@@ -198,19 +233,21 @@ def test_a_fee_is_a_purchase_that_covers_the_usage():
 @settings(deadline=None, max_examples=60)
 @given(
     amounts=st.lists(st.floats(0.01, 500), min_size=1, max_size=3),
-    tokens=st.lists(st.integers(1, 10**9), min_size=1, max_size=20),
+    tokens=st.lists(st.integers(1, 10**9), max_size=20),
     day=st.integers(1, 28),
 )
-def test_the_shares_of_a_covered_cycle_add_up_to_what_was_billed(amounts, tokens, day):
-    """The rule FOCUS sets for a covering charge and what it covers."""
+def test_what_a_cycle_costs_is_what_was_billed_for_it(amounts, tokens, day):
+    """The rule FOCUS sets for a covering charge and what it covers, used
+    or not."""
     fees = [
         SubscriptionFee("claude-code", date(2026, 10, day), date(2026, 11, day), amount)
         for amount in amounts
     ]
     records = [_call(f"2026-10-{min(day + i, 31):02}", n) for i, n in enumerate(tokens)]
+    rates = fee_rates(fees, records)
     rows = [
-        *to_focus_rows(records, fee_rates=fee_rates(fees, records)),
-        *fee_rows(fees),
+        *to_focus_rows(records, fee_rates=rates),
+        *fee_rows(mark_unused(fees, rates, TODAY)),
     ]
 
     billed = sum(row["BilledCost"] for row in rows)
@@ -225,21 +262,8 @@ def test_the_shares_of_a_covered_cycle_add_up_to_what_was_billed(amounts, tokens
 def usage(tmp_path, monkeypatch):
     """One $5.00 Claude Code call in October and one in November."""
     root = tmp_path / "logs"
-    for month in ("10", "11"):
-        path = root / "workspace" / f"{month}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        entry = {
-            "type": "assistant",
-            "timestamp": f"2026-{month}-15T12:00:00.000Z",
-            "sessionId": "session",
-            "requestId": f"req_{month}",
-            "message": {
-                "id": f"msg_{month}",
-                "model": "claude-opus-4-8",
-                "usage": {"input_tokens": 1_000_000, "output_tokens": 0},
-            },
-        }
-        path.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    for day in ("2026-10-15", "2026-11-15"):
+        _log_call(root, day)
     monkeypatch.setattr(
         sources, "DEFAULT_SOURCES", ((root, claude_code.iter_usage_records),)
     )
@@ -251,6 +275,23 @@ def _write_plans(path, *plans: dict) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(_plans(Claude_Code=list(plans))), encoding="utf-8")
     return str(path)
+
+
+def _log_call(root, day: str) -> None:
+    path = root / "workspace" / f"{day}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "type": "assistant",
+        "timestamp": f"{day}T12:00:00.000Z",
+        "sessionId": "session",
+        "requestId": f"req_{day}",
+        "message": {
+            "id": f"msg_{day}",
+            "model": "claude-opus-4-8",
+            "usage": {"input_tokens": 1_000_000, "output_tokens": 0},
+        },
+    }
+    path.write_text(json.dumps(entry) + "\n", encoding="utf-8")
 
 
 def _export(tmp_path, *arguments: str) -> list[dict]:
@@ -292,6 +333,24 @@ def test_export_reads_the_users_own_plans(tmp_path, capsys):
 
 
 @pytest.mark.usefixtures("usage")
+def test_export_says_which_part_of_the_fees_went_unused(tmp_path, capsys):
+    plans = _write_plans(
+        tmp_path / "plans.json",
+        {"monthly_usd": 100, "from": "2026-08-15", "until": "2026-11-15"},
+    )
+
+    rows = _export(tmp_path, "--plans", plans)
+
+    unused = [row for row in rows if row["ChargeFrequency"] == "One-Time"]
+    starts = [row["ChargePeriodStart"][:10] for row in unused]
+    assert starts == ["2026-08-15", "2026-09-15"]
+    for column in ("BilledCost", "EffectiveCost"):
+        assert sum(float(row[column]) for row in rows) == pytest.approx(300)
+    err = capsys.readouterr().err
+    assert "unused: $200.00, with no priced usage recorded in 2 of those cycles" in err
+
+
+@pytest.mark.usefixtures("usage")
 def test_export_never_bills_the_plans_of_the_directory_it_runs_in(
     tmp_path, monkeypatch
 ):
@@ -305,10 +364,10 @@ def test_export_never_bills_the_plans_of_the_directory_it_runs_in(
     assert {row["ChargeCategory"] for row in _export(tmp_path)} == {"Usage"}
 
 
-@pytest.mark.usefixtures("usage")
-def test_a_period_keeps_the_share_of_a_fee_billed_before_it(tmp_path):
-    """The cycle of 10-20 covers no usage in November's calendar month but
-    is what November's call costs; its fee was billed in October."""
+def test_a_period_keeps_the_share_of_a_fee_billed_before_it(tmp_path, usage):
+    """The cycle of 10-20 was billed in October and covers one call of each
+    month: November's costs half the fee, also when it is exported alone."""
+    _log_call(usage, "2026-10-25")
     plans = _write_plans(
         tmp_path / "plans.json",
         {"monthly_usd": 100, "from": "2026-10-20", "until": "2026-11-20"},
@@ -318,7 +377,7 @@ def test_a_period_keeps_the_share_of_a_fee_billed_before_it(tmp_path):
 
     assert [row["ChargeCategory"] for row in rows] == ["Usage"]
     assert float(rows[0]["BilledCost"]) == 0
-    assert float(rows[0]["EffectiveCost"]) == pytest.approx(100)
+    assert float(rows[0]["EffectiveCost"]) == pytest.approx(50)
 
 
 def test_an_explicit_log_root_gets_no_fee_unless_asked(tmp_path, usage):
