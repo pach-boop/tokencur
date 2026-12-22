@@ -1,12 +1,14 @@
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from tokencur import cli, doctor, ledger, sources
 from tokencur.ingest import claude_code, codex, kimi_code
+from tokencur.pricing import rates_for
 
 FIXTURE_LOGS = Path(__file__).parent / "fixtures" / "logs"
 FIXTURE_SOURCES = (
@@ -160,6 +162,42 @@ def test_the_ledger_check_counts_records_that_name_their_directory(tmp_path):
 
     assert (d.ledger.with_cwd, sum(d.ledger.records.values())) == (5, 7)
     assert "5 of 7 records name their working directory" in doctor.render(d)
+
+
+def test_each_unpriced_model_is_named_with_the_relative_that_estimates_it(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    calls = [r for root, ingest in FIXTURE_SOURCES for r in ingest(root)]
+    a, b, c, *priced = calls
+    priced = [r for r in priced if rates_for(r.model)]
+    ledger.record(
+        [
+            replace(a, model="claude-opus-4-9"),
+            replace(b, model="claude-opus-4-9"),
+            replace(c, model="mystery-model"),
+            *priced,
+        ],
+        path,
+    )
+
+    out = doctor.render(doctor.diagnose(FIXTURE_SOURCES, path))
+
+    assert (
+        "  unpriced models: 2\n"
+        "    claude-opus-4-9 x2, in no total: estimated at claude-opus-4-8 rates, "
+        "its nearest older price\n"
+        "    mystery-model x1, in no total: no older relative with a price to "
+        "estimate it by\n"
+    ) in out
+
+
+def test_a_ledger_with_every_model_priced_says_none(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    calls = [r for root, ingest in FIXTURE_SOURCES for r in ingest(root)]
+    ledger.record([r for r in calls if rates_for(r.model)], path)
+
+    assert "  unpriced models: none\n" in doctor.render(
+        doctor.diagnose(FIXTURE_SOURCES, path)
+    )
 
 
 # Plan limits: the meter and the limit stubs (ADR 0014, ADR 0015)

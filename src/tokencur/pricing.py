@@ -25,11 +25,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
+from typing import NamedTuple
 
 from tokencur import __version__
 from tokencur.records import LONG_PROMPT_TOKENS, UsageRecord, parse_timestamp
@@ -390,6 +392,121 @@ def record_cost_usd(record: UsageRecord) -> float | None:
     unpriced."""
     rates = rates_for_record(record)
     return None if rates is None else cost_at(rates, record)
+
+
+# A model id whose version says which models came before it: Claude's by
+# family, and GPT's by the words after the number, because gpt-5.3-codex
+# is no relative of gpt-5.3. Any other shape has no clear relative.
+_CLAUDE_ID = re.compile(
+    r"(?P<family>claude-(?:opus|sonnet|haiku|fable|mythos))"
+    r"-(?P<version>\d{1,2}(?:-\d{1,2})*)"
+)
+_GPT_ID = re.compile(r"gpt-(?P<version>\d{1,2}(?:\.\d{1,2})*)(?P<words>(?:-[a-z]+)*)")
+#: The date an id can end in: -20251001, or OpenAI's -2026-04-23.
+_DATED_ID = re.compile(r"-20\d{2}-?\d{2}-?\d{2}$")
+
+
+def _family(model: str) -> tuple[str, tuple[int, ...]] | None:
+    """A model id as its family and version; None when it names none that
+    can be put in order."""
+    name = _DATED_ID.sub("", model.split("/")[-1])
+    if match := _CLAUDE_ID.fullmatch(name):
+        version = match["version"].split("-")
+        return match["family"], tuple(int(n) for n in version)
+    if match := _GPT_ID.fullmatch(name):
+        version = match["version"].split(".")
+        return f"gpt{match['words']}", tuple(int(n) for n in version)
+    return None
+
+
+@lru_cache(maxsize=1024)
+def older_relative(model: str) -> str | None:
+    """The priced model nearest to an unpriced one: the latest of its
+    family that is not newer than it. None when its id does not say its
+    family and version, or nothing older in the family has a price."""
+    named = _family(model)
+    if named is None:
+        return None
+    family, version = named
+    older = []
+    for priced in {*RATE_CARD, *_snapshot_rates()}:
+        other = _family(priced)
+        if other is not None and other[0] == family and other[1] <= version:
+            # One version can be priced under two ids: the undated one wins.
+            older.append((other[1], -len(priced), priced))
+    return max(older)[2] if older else None
+
+
+class CallPrice(NamedTuple):
+    """The rates a call is valued at, and whose they are."""
+
+    rates: ModelRates
+    #: "" when they are the model's own published price. Otherwise the
+    #: older model they were taken from: the value is an estimate, and
+    #: whoever shows it says so.
+    relative: str = ""
+
+
+class CallValue(NamedTuple):
+    """What a call is worth, and whose rates say so (see ``CallPrice``)."""
+
+    usd: float
+    relative: str = ""
+
+
+def price_or_estimate(
+    model: str,
+    on: date | None = None,
+    price_modifiers: str = "",
+    long_prompt: bool = False,
+) -> CallPrice | None:
+    """The rates to value a call at where leaving it out would mislead
+    more than an estimate: its published ones (``rates_for_call``), else
+    those of its older relative, named. None when there is neither."""
+    rates = rates_for_call(model, on, price_modifiers, long_prompt)
+    if rates is not None:
+        return CallPrice(rates)
+    relative = older_relative(model)
+    if relative is None:
+        return None
+    rates = rates_for_call(relative, on, price_modifiers, long_prompt)
+    return None if rates is None else CallPrice(rates, relative)
+
+
+def value_or_estimate(record: UsageRecord) -> CallValue | None:
+    """One call's value at ``price_or_estimate``. A total of usage value
+    takes ``record_cost_usd`` instead: an estimate enters no figure that
+    does not say so (ADR 0025)."""
+    published = record_cost_usd(record)
+    if published is not None:
+        return CallValue(published)
+    price = price_or_estimate(*_price_key(record))
+    if price is None:
+        return None
+    return CallValue(cost_at(price.rates, record), price.relative)
+
+
+class Estimate(NamedTuple):
+    """Calls to a model without a published price, and what they are worth
+    at the rates of its older relative."""
+
+    model: str
+    relative: str
+    calls: int
+    usd: float
+
+    def __str__(self) -> str:
+        return f"{self.model} x{self.calls} at {self.relative} rates, ${self.usd:,.2f}"
+
+
+def add_up(estimates: Iterable[Estimate]) -> list[Estimate]:
+    """One estimate per model and relative, the largest first."""
+    sums: dict[tuple[str, str], tuple[int, float]] = {}
+    for one in estimates:
+        calls, usd = sums.get((one.model, one.relative), (0, 0.0))
+        sums[one.model, one.relative] = calls + one.calls, usd + one.usd
+    total = [Estimate(*names, *sum_) for names, sum_ in sums.items()]
+    return sorted(total, key=lambda e: (-e.usd, e.model))
 
 
 class ConfigError(ValueError):
