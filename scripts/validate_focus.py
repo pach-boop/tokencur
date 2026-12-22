@@ -16,8 +16,10 @@ Exports one FOCUS 1.5 CSV holding these datasets and runs
   priced per GB, and Storage rows for network volumes), and billed
   Anthropic and OpenAI charges from fixtures in their documented shapes
   (AI rows, some with a list price above the billed amount);
+- subscription fees declared for part of that usage, so purchase rows,
+  the usage they cover and usage nothing covers are all in the file; and
 - the hand-built records again under negotiated discounts, so rows where
-  ContractedCost, EffectiveCost and BilledCost sit below ListCost pass too.
+  ContractedCost sits below ListCost pass too.
 
 The rules are the Foundation's 1.4.0.1 rule file from the 1.4 release,
 the one focus-validator picks for 1.4 (ADR 0021). No released validator
@@ -54,11 +56,13 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from tokencur.export import export_csv
+from tokencur.fees import declared_fees, fee_rates
 from tokencur.focus import FOCUS_VERSION
 from tokencur.ingest import ai_cost, claude_code, codex, kimi_code, runpod
 from tokencur.records import UsageRecord
@@ -74,7 +78,7 @@ RULES_VERSION = "1.4"
 APPLICABILITY_CRITERIA = (
     "ACCOUNT_NAMING_SUPPORTED",  # billing accounts have names
     "BILLING_BASED_ON_PROVISIONED_RESOURCES_SUPPORTED",  # RunPod bills pods
-    "MULTIPLE_BILLING_ACCOUNT_TYPES_SUPPORTED",  # showback, prepaid credits
+    "MULTIPLE_BILLING_ACCOUNT_TYPES_SUPPORTED",  # showback, subscription, ...
     "NEGOTIATED_PRICING_SUPPORTED",  # contract discounts
     "PUBLIC_PRICE_LIST_SUPPORTED",  # list rates are published
     "RESOURCE_TYPE_ASSIGNMENT_SUPPORTED",  # agent sessions, GPU pods
@@ -86,6 +90,17 @@ APPLICABILITY_CRITERIA = (
 TOLERATED: set[str] = set()
 # A negotiated contract (see tokencur.pricing.load_discounts).
 DISCOUNTS = {"Anthropic": 0.15, "OpenAI": 0.10, "Moonshot AI": 0.05}
+# Plans as a user declares them (see tokencur.fees): an upgrade, a plan
+# that ended, and none for Kimi Code.
+PLANS = {
+    "plans": {
+        "Claude Code": [
+            {"monthly_usd": 20, "from": "2026-07-01", "until": "2026-07-20"},
+            {"monthly_usd": 100, "from": "2026-07-20"},
+        ],
+        "Codex CLI": [{"monthly_usd": 20, "from": "2026-01-31", "until": "2026-09-01"}],
+    }
+}
 FIXTURES = Path(__file__).parent.parent / "tests" / "fixtures"
 
 
@@ -201,15 +216,22 @@ def main(argv: list[str] | None = None) -> int:
             *ai_cost.iter_anthropic(billing / "anthropic-analytics-cost.json"),
             *ai_cost.iter_openai(billing / "openai-organization-costs.json"),
         ]
-        rows = export_csv(records, data_file, charges=charges)
+        fees, _ = declared_fees(PLANS, today=date(2026, 12, 31))
+        rows = export_csv(
+            records,
+            data_file,
+            charges=charges,
+            fees=fees,
+            fee_rates=fee_rates(fees, records),
+        )
         discounted = Path(tmp) / "discounted.csv"
         rows += export_csv(_synthetic_records(), discounted, DISCOUNTS)
         with data_file.open("a", encoding="utf-8", newline="") as out:
             out.writelines(discounted.read_text(encoding="utf-8").splitlines(True)[1:])
         print(
             f"exported {rows} FOCUS rows: hand-built, fixture logs (synthetic and "
-            "real), billed charges (RunPod, Anthropic, OpenAI), and hand-built "
-            "under negotiated discounts"
+            "real), billed charges (RunPod, Anthropic, OpenAI), subscription "
+            "fees, and hand-built under negotiated discounts"
         )
 
         # The validator resolves its currency list relative to the CWD.

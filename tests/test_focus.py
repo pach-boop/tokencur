@@ -47,13 +47,29 @@ def test_row_costs_sum_to_record_cost():
     record = _record()
     rows = list(to_focus_rows([record]))
 
-    assert sum(r["BilledCost"] for r in rows) == pytest.approx(record_cost_usd(record))
-    # Showback: the four cost columns agree.
+    assert sum(r["ListCost"] for r in rows) == pytest.approx(record_cost_usd(record))
     for r in rows:
-        assert r["BilledCost"] == r["EffectiveCost"] == r["ListCost"]
-        assert r["BilledCost"] == pytest.approx(
-            r["ConsumedQuantity"] * r["ListUnitPrice"]
-        )
+        assert r["ContractedCost"] == r["ListCost"]  # no contract, no discount
+
+
+@pytest.mark.parametrize("discounts", [None, {"Anthropic": 0.15}])
+def test_usage_from_logs_is_never_billed(discounts):
+    """No provider invoices an agent's call, so BilledCost is 0, with or
+    without a negotiated price. With no fee declared tokencur knows of no
+    charge that covers it either: EffectiveCost equals BilledCost, and the
+    usage value is in ListCost."""
+    for row in to_focus_rows([_record()], discounts):
+        assert row["BilledCost"] == row["EffectiveCost"] == 0.0
+        assert row["ListCost"] > 0
+
+
+def test_tokens_are_priced_per_million_as_in_the_price_lists():
+    row = next(to_focus_rows([_record()]))  # 1,000 input tokens at $5/MTok
+
+    assert (row["ConsumedQuantity"], row["ConsumedUnit"]) == (1000.0, "Tokens")
+    assert (row["PricingQuantity"], row["PricingUnit"]) == (0.001, "1000000 Tokens")
+    assert row["ListUnitPrice"] == 5.0
+    assert row["ListCost"] == pytest.approx(0.005)
 
 
 def test_focus_semantics_and_formats():
@@ -65,7 +81,6 @@ def test_focus_semantics_and_formats():
     assert row["BillingPeriodStart"] == "2026-07-01T00:00:00Z"
     assert row["BillingPeriodEnd"] == "2026-08-01T00:00:00Z"
     assert row["ChargeCategory"] == "Usage"
-    assert row["ConsumedUnit"] == "tokens"
     assert isinstance(row["PricingQuantity"], float)  # decimal, not int
     assert row["InvoiceId"] is None  # showback: no invoice, explicit null
     assert row["ServiceSubcategory"] == "Generative AI"
@@ -257,7 +272,7 @@ def test_a_priced_option_is_its_own_sku_price():
     out = next(r for r in rows if r["SkuId"].endswith("/output"))
     assert out["SkuId"] == "claude-opus-5-5/output"
     assert out["SkuPriceId"] == "claude-opus-5-5/output/fast"
-    assert out["ListUnitPrice"] == pytest.approx(40 / 1_000_000)  # $40/MTok
+    assert out["ListUnitPrice"] == pytest.approx(40)  # $40/MTok
     assert out["ChargeDescription"].endswith("(fast)")
     assert json.loads(out["SkuPriceDetails"]) == {
         "ModelDeveloper": "Anthropic",
@@ -290,8 +305,8 @@ def test_each_price_by_prompt_length_is_its_own_sku_price():
     assert short["SkuId"] == long["SkuId"] == "claude-haiku-5-5/output"
     assert short["SkuPriceId"] == "claude-haiku-5-5/output"
     assert long["SkuPriceId"] == "claude-haiku-5-5/output/prompt-over-100k"
-    assert short["ListUnitPrice"] == pytest.approx(0.50 / 1_000_000)
-    assert long["ListUnitPrice"] == pytest.approx(2.50 / 1_000_000)
+    assert short["ListUnitPrice"] == pytest.approx(0.50)
+    assert long["ListUnitPrice"] == pytest.approx(2.50)
     assert "prompt" not in short["ChargeDescription"]
     assert long["ChargeDescription"].endswith("(prompt over 100,000 tokens)")
     assert json.loads(long["SkuPriceDetails"]) == {
@@ -308,7 +323,7 @@ def test_each_price_by_prompt_length_is_its_own_sku_price():
 
     batch = output_row(100_001, "batch")
     assert batch["SkuPriceId"] == "claude-haiku-5-5/output/prompt-over-100k/batch"
-    assert batch["ListUnitPrice"] == pytest.approx(1.25 / 1_000_000)
+    assert batch["ListUnitPrice"] == pytest.approx(1.25)
     assert batch["ChargeDescription"].endswith("(prompt over 100,000 tokens, batch)")
 
 
@@ -323,14 +338,13 @@ def test_a_model_with_one_price_says_nothing_of_prompt_length():
 
 def test_a_negotiated_discount_lowers_contracted_cost_not_list_cost():
     """FOCUS keeps the public price in ListCost; a contract's discount shows
-    in ContractedCost, EffectiveCost and BilledCost."""
+    in ContractedCost."""
     list_rows = list(to_focus_rows([_record()]))
     rows = list(to_focus_rows([_record()], discounts={"Anthropic": 0.15}))
 
     for plain, discounted in zip(list_rows, rows, strict=True):
         assert discounted["ListCost"] == plain["ListCost"]
-        for column in ("ContractedCost", "EffectiveCost", "BilledCost"):
-            assert discounted[column] == pytest.approx(plain["ListCost"] * 0.85)
+        assert discounted["ContractedCost"] == pytest.approx(plain["ListCost"] * 0.85)
 
 
 def test_a_discount_applies_only_to_its_provider():
@@ -340,4 +354,4 @@ def test_a_discount_applies_only_to_its_provider():
         )
     )
 
-    assert all(r["BilledCost"] == r["ListCost"] for r in rows)
+    assert all(r["ContractedCost"] == r["ListCost"] for r in rows)

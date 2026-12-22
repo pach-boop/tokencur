@@ -111,9 +111,7 @@ def test_focus_rows_add_up_to_the_record_cost(record):
     if cost is None:
         assert rows == []  # unpriced: reported elsewhere, never exported as $0
         return
-    assert sum(r["BilledCost"] for r in rows) == pytest.approx(
-        cost, rel=1e-9, abs=1e-12
-    )
+    assert sum(r["ListCost"] for r in rows) == pytest.approx(cost, rel=1e-9, abs=1e-12)
     assert len(rows) == sum(1 for field in COUNTS if getattr(record, field))
 
 
@@ -128,13 +126,9 @@ def test_every_charge_row_is_internally_consistent(record):
 
         assert start < end and start.minute == start.second == 0
         assert period_start.day == 1 and period_start <= start < period_end
-        assert row["BilledCost"] >= 0 and row["ConsumedQuantity"] > 0
-        assert (
-            row["BilledCost"]
-            == row["EffectiveCost"]
-            == row["ContractedCost"]
-            == row["ListCost"]
-        )
+        assert row["BilledCost"] == row["EffectiveCost"] == 0  # no fee declared
+        assert row["ContractedCost"] == row["ListCost"] >= 0
+        assert row["ConsumedQuantity"] > 0
         assert row["ListCost"] == pytest.approx(
             row["ListUnitPrice"] * row["PricingQuantity"], rel=1e-9, abs=1e-15
         )

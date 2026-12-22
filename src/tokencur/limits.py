@@ -171,14 +171,16 @@ def plans_path(explicit: Path | None = None) -> Path | None:
     None when there is none."""
     if explicit is not None:
         return explicit
-    config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    for candidate in (
-        Path("subscriptions.json"),
-        Path(config) / "tokencur" / "subscriptions.json",
-    ):
+    for candidate in (Path("subscriptions.json"), user_plans_path()):
         if candidate.is_file():
             return candidate
     return None
+
+
+def user_plans_path() -> Path:
+    """Where the user's own plans file goes, whether or not there is one."""
+    config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config) / "tokencur" / "subscriptions.json"
 
 
 class _Timeline:

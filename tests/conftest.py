@@ -34,6 +34,12 @@ def _no_host_claude_state(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_plans(monkeypatch, tmp_path_factory):
+    """No test may read the subscription plans of the user it runs as."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
+
+
+@pytest.fixture(autouse=True)
 def _no_host_git_config(monkeypatch, tmp_path_factory):
     """A test's git repositories carry their own identity, never the host's."""
     empty = tmp_path_factory.mktemp("gitconfig") / "config"
