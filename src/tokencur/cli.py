@@ -22,6 +22,7 @@ from pathlib import Path
 
 from tokencur import (
     __version__,
+    budget_watch,
     budgets,
     doctor,
     ledger,
@@ -224,6 +225,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cap.add_argument(
         "--json", action="store_true", help="print the figures as JSON, for scripts"
+    )
+    cap.add_argument(
+        "--watch",
+        action="store_true",
+        help="wait, and print each alert once as it is crossed; ends when the "
+        "logs go quiet and no session is open",
+    )
+    cap.add_argument(
+        "--every",
+        type=_positive,
+        default=60,
+        metavar="SECONDS",
+        help="with --watch, how often to look at the logs (default: 60)",
+    )
+    cap.add_argument(
+        "--idle",
+        type=_positive,
+        default=30,
+        metavar="MINUTES",
+        help="with --watch, how long the logs are quiet before it ends (default: 30)",
     )
     cap.set_defaults(handler=_budget)
 
@@ -479,6 +500,8 @@ def _budget(args: argparse.Namespace) -> int:
             return 1
         chosen = budgets.load_budgets(path)
         source = home_relative(path.absolute())
+    if args.watch:
+        return _budget_watch(chosen, args)
     usage = budgets.load_usage(chosen)
     if usage.extent(budgets.Scope()) is None:
         _fail(_NOTHING)
@@ -493,6 +516,18 @@ def _budget(args: argparse.Namespace) -> int:
     else:
         print(budgets.render(statuses, now, source))
     return budgets.exit_code(alert for s in statuses for alert in s.alerts)
+
+
+def _budget_watch(chosen: list[budgets.Budget], args: argparse.Namespace) -> int:
+    told = []
+    try:
+        for alert in budget_watch.watch(chosen, args.every, args.idle * 60):
+            told.append(alert)
+            line = json.dumps(budgets.alert_dict(alert)) if args.json else alert.message
+            print(line, flush=True)  # read as it comes, through a pipe too
+    except KeyboardInterrupt:
+        pass  # how a person ends a watch
+    return budgets.exit_code(told)
 
 
 def _observatory(args: argparse.Namespace) -> int:

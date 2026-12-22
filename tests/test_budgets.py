@@ -1118,6 +1118,7 @@ def test_the_command_says_what_is_missing(tmp_path, recorded, monkeypatch, capsy
         ["--session", "aaaa", "--usd", "0"],
         ["--session", "aaaa", "--usd", "5", "--alerts", "half"],
         ["--session", "aaaa", "--usd", "5", "--budgets", "x.json"],
+        ["--watch", "--every", "0"],
     ],
 )
 def test_options_that_do_not_fit_are_usage_errors(args, capsys):
