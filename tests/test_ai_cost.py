@@ -15,6 +15,7 @@ import pytest
 from tokencur import cli, ledger
 from tokencur.focus import charge_rows
 from tokencur.ingest import ai_cost
+from tokencur.records import BilledCharge
 
 BILLING = Path(__file__).parent / "fixtures" / "billing"
 LEGACY = BILLING / "anthropic-cost-report.json"
@@ -76,6 +77,103 @@ def test_openai_reads_both_names_of_the_results_array():
     assert charges[0].provider == "OpenAI"
     assert "project_id proj_fixture01" in charges[0].detail
     assert charges[0].period_start == "2026-11-01T00:00:00Z"
+
+
+def _openai(tmp_path, *results: dict) -> list[BilledCharge]:
+    """The charges of a day of an OpenAI costs report with these results."""
+    paid = {
+        "object": "organization.costs.result",
+        "amount": {"value": 3.0, "currency": "usd"},
+    }
+    bucket = {"start_time": 1793491200, "end_time": 1793577600}
+    bucket["results"] = [paid | r for r in results]
+    report = tmp_path / "costs.json"
+    report.write_text(json.dumps({"data": [bucket]}), encoding="utf-8")
+    return list(ai_cost.iter_openai(report))
+
+
+@pytest.mark.parametrize(
+    ("quantity", "unit", "expected"),
+    [
+        (250_000, "tokens", (250_000.0, "Tokens", False)),
+        (250, "1000_tokens", (250_000.0, "Tokens", False)),
+        (5400, "duration_seconds", (1.5, "Hours", False)),
+        (90, "duration_minutes", (1.5, "Hours", False)),
+        (1.5, "duration_hours", (1.5, "Hours", False)),
+        (48, "gibibyte_hours", (48.0, "GiB-Hours", False)),
+        (12, "images", (12.0, "Images", False)),
+        (9000, "characters", (9000.0, "Characters", False)),
+        # Nothing to go by: the charge is stated over its day, never guessed.
+        (12, "sessions", (24.0, "Hours", True)),
+        (12, None, (24.0, "Hours", True)),
+        (0, "tokens", (24.0, "Hours", True)),
+        (-5, "tokens", (24.0, "Hours", True)),
+        (True, "tokens", (24.0, "Hours", True)),
+        ("12", "tokens", (24.0, "Hours", True)),
+        (None, "tokens", (24.0, "Hours", True)),
+    ],
+)
+def test_openai_states_what_a_line_item_counted(quantity, unit, expected, tmp_path):
+    line = {"line_item": "a line", "quantity": quantity, "quantity_unit": unit}
+    (charge,) = _openai(tmp_path, line)
+
+    assert (charge.quantity, charge.unit, charge.quantity_stated) == expected
+    assert ("stated over the period" in charge.detail) == charge.quantity_stated
+
+
+@pytest.mark.parametrize(
+    ("list_amount", "expected"),
+    [
+        ({"value": 4.0, "currency": "usd"}, 4.0),
+        (None, None),  # OpenAI gives none before 2026-12-17
+        ({"value": 4.0, "currency": "eur"}, None),
+        ({"value": -4.0, "currency": "usd"}, None),
+    ],
+)
+def test_openai_states_the_list_price_of_a_line(list_amount, expected, tmp_path):
+    (charge,) = _openai(tmp_path, {"line_item": "a line", "list_amount": list_amount})
+    (row,) = charge_rows([charge])
+
+    assert (charge.amount_usd, charge.list_usd) == (3.0, expected)
+    assert row["BilledCost"] == pytest.approx(3.0)
+    assert row["ListCost"] == pytest.approx(expected or 3.0)
+
+
+def test_the_quantities_of_lines_no_field_tells_apart_add_up(tmp_path):
+    tokens = {"line_item": "a line", "quantity": 2, "quantity_unit": "1000_tokens"}
+    images = tokens | {"quantity_unit": "images"}
+
+    (same,) = _openai(tmp_path, tokens, tokens)
+    assert (same.amount_usd, same.quantity, same.unit) == (6.0, 4000.0, "Tokens")
+    (mixed,) = _openai(tmp_path, tokens, images)
+    assert (mixed.amount_usd, mixed.quantity_stated) == (6.0, True)
+
+
+def test_a_line_says_which_tokens_it_meters_when_it_counts_them(tmp_path):
+    """FOCUS: no TokenDirection on a price that does not meter tokens, as
+    that of a line stated over its period."""
+    counted = {"quantity": 5, "quantity_unit": "tokens"}
+    charges = _openai(
+        tmp_path,
+        {"line_item": "a, input_tokens"} | counted,
+        {"line_item": "a, output_tokens"} | counted,
+        {"line_item": "a, other_tokens"} | counted,
+        {"line_item": "b, input_tokens"},
+    )
+    details = [json.loads(r["SkuPriceDetails"] or "{}") for r in charge_rows(charges)]
+
+    assert [d.get("TokenDirection") for d in details] == ["Input", "Output", None, None]
+    assert not any("TokenCacheAction" in d for d in details)
+
+
+def test_a_quantity_is_the_usage_of_its_focus_row(tmp_path):
+    line = {"line_item": "vector store", "quantity": 48}
+    charges = _openai(tmp_path, line | {"quantity_unit": "gibibyte_hours"})
+    (row,) = charge_rows(charges)
+
+    assert (row["ConsumedQuantity"], row["ConsumedUnit"]) == (48.0, "GiB-Hours")
+    assert row["ListUnitPrice"] * row["PricingQuantity"] == pytest.approx(3.0)
+    assert row["SkuMeter"] == "API cost line storage"
 
 
 def test_a_report_split_by_who_made_the_requests_keeps_every_line():

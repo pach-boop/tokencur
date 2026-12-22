@@ -1,0 +1,18 @@
+{
+ "captured_at": "20261222T000000Z",
+ "request_url": "https://api.runpod.io/v2/billing/network-volumes?startTime=2026-12-20T00:00:00Z&endTime=2026-12-21T00:00:00Z&bucketSize=day",
+ "response": {
+  "records": [
+   {
+    "startTime": "2026-12-20T00:00:00Z",
+    "endTime": "2026-12-21T00:00:00Z",
+    "networkVolumeId": "vol-two",
+    "totalAmount": 5.79,
+    "standardAmount": 0,
+    "highPerformanceAmount": 5.79,
+    "timeBilledMs": 86400000,
+    "diskSpaceBilledGb": 100
+   }
+  ]
+ }
+}

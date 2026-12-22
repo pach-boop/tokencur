@@ -9,6 +9,7 @@ import pytest
 from tokencur import cli, ledger, sources
 from tokencur.focus import charge_rows
 from tokencur.ingest import claude_code, runpod
+from tokencur.records import BilledCharge
 
 BILLING = Path(__file__).parent / "fixtures" / "billing"
 EXPORT = BILLING / "runpod-billing-pods.json"  # REST API v1, as saved until 2026-11
@@ -203,13 +204,48 @@ def test_api_v2_pod_records_are_charges_stated_over_their_bucket():
         "GPU pod",
         0.42,
     )
-    # v2 gives no GPU time: a day's charge is stated over its 24 hours.
+    # Saved before v2 gave the time: a day is stated over its 24 hours.
     assert (first.quantity, first.unit, first.quantity_stated) == (24.0, "Hours", True)
     assert first.detail == (
-        "GPU $0.4000, disk $0.0200; "
-        "no usage time in RunPod's API v2: stated over the period"
+        "GPU $0.4000, disk $0.0200; no usage time in the bill: stated over the period"
     )
     assert charges[2].resource_type == "CPU pod"
+
+
+def _v2(tmp_path, **record) -> BilledCharge:
+    """The charge of one v2 record of a day, as RunPod documents them."""
+    day = {"startTime": "2026-12-20T00:00:00Z", "endTime": "2026-12-21T00:00:00Z"}
+    capture = tmp_path / "capture.json"
+    capture.write_text(json.dumps({"records": [day | record]}), encoding="utf-8")
+    (charge,) = runpod.iter_charges(capture)
+    return charge
+
+
+def test_api_v2_gives_the_time_billed_since_late_2026(tmp_path):
+    pod = {"podId": "pod-new", "totalAmount": 12.34, "gpuAmount": 11.1}
+    disk = {"diskAmount": 1.24, "diskSpaceBilledGb": 50}
+
+    ran = _v2(tmp_path, **pod, **disk, timeBilledMs=43_200_000)
+    assert (ran.quantity, ran.unit, ran.quantity_stated) == (12.0, "Hours", False)
+    assert ran.detail == "GPU $11.1000, disk $1.2400; 50 GB disk"
+
+    # A stopped pod pays for its disk, whose size is no usage.
+    stopped = _v2(tmp_path, podId="pod-new", totalAmount=1.24, **disk, timeBilledMs=0)
+    assert (stopped.quantity, stopped.quantity_stated) == (24.0, True)
+    assert stopped.detail == (
+        "disk $1.2400; 50 GB disk; no usage time in the bill: stated over the period"
+    )
+
+    volume = _v2(
+        tmp_path,
+        networkVolumeId="vol-new",
+        totalAmount=5.79,
+        highPerformanceAmount=5.79,
+        timeBilledMs=86_400_000,
+        diskSpaceBilledGb=100,
+    )
+    assert (volume.quantity, volume.quantity_stated) == (24.0, False)
+    assert volume.detail == "high-performance storage $5.7900; 100 GB volume"
 
 
 def test_a_bare_v2_response_also_reads(tmp_path):

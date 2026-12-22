@@ -190,10 +190,13 @@ def write_sample(path: Path) -> int:
         *runpod.iter_charges(billing / "runpod-billing-pods.json"),
         *runpod.iter_charges(billing / "runpod-billing-pods-v2.json"),
         *runpod.iter_charges(billing / "runpod-billing-network-volumes.json"),
+        *runpod.iter_charges(billing / "runpod-billing-pods-v2-time.json"),
+        *runpod.iter_charges(billing / "runpod-billing-network-volumes-time.json"),
         *ai_cost.iter_anthropic(billing / "anthropic-cost-report.json"),
         *ai_cost.iter_anthropic(billing / "anthropic-analytics-cost.json"),
         *ai_cost.iter_anthropic(billing / "anthropic-analytics-cost-by-actor.json"),
         *ai_cost.iter_openai(billing / "openai-organization-costs.json"),
+        *ai_cost.iter_openai(billing / "openai-costs-by-line-item.json"),
     ]
     # One per id, as the ledger keeps them: API v1 and v2 share a pod's day.
     charges = list({(c.source, c.record_id): c for c in charges}.values())

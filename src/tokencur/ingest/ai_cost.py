@@ -69,6 +69,18 @@ _OPENAI_DIMENSIONS = (
 # name and the e-mail address that come with a user are not kept.
 _ACTOR_IDS = ("user_id", "service_account_id", "api_key_id", "subject")
 _OPENAI_RESULT = "organization.costs.result"
+# What OpenAI's report counts in, as FOCUS writes it, and how much of it one
+# is: (unit, times, per). A line in another unit, or in none, has no quantity.
+_OPENAI_UNITS = {
+    "tokens": ("Tokens", 1, 1),
+    "1000_tokens": ("Tokens", 1000, 1),
+    "duration_seconds": ("Hours", 1, 3600),
+    "duration_minutes": ("Hours", 1, 60),
+    "duration_hours": ("Hours", 1, 1),
+    "gibibyte_hours": ("GiB-Hours", 1, 1),
+    "images": ("Images", 1, 1),
+    "characters": ("Characters", 1, 1),
+}
 # The sources this module ingests: AI model usage whose charges carry
 # their grouping (and so can clash).
 SOURCES = frozenset({"anthropic", "openai"})
@@ -86,6 +98,8 @@ class _Line:
     amount: float
     list_amount: float | None = None
     requests: int | None = None
+    quantity: float | None = None  # what the report counted, in ``unit``
+    unit: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,16 +269,45 @@ def _openai_line(bucket: dict, result: dict) -> _Line | None:
     if result.get("object", _OPENAI_RESULT) != _OPENAI_RESULT:
         return None  # a usage result: the usage endpoints share this page shape
     start, end = (_unix(bucket.get(k)) for k in ("start_time", "end_time"))
-    money = obj(result.get("amount"))
-    value = money.get("value")
-    if start is None or end is None or end <= start or not _usd(money.get("currency")):
-        return None
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    if not math.isfinite(value) or value < 0:
+    amount = _openai_money(result.get("amount"))
+    if start is None or end is None or end <= start or amount is None:
         return None
     dimensions = {k: v for k in _OPENAI_DIMENSIONS if (v := _value(result.get(k)))}
-    return _Line(start, end, dimensions, float(value))
+    quantity, unit = _openai_quantity(result)
+    return _Line(
+        start,
+        end,
+        dimensions,
+        amount,
+        list_amount=_openai_money(result.get("list_amount")),
+        quantity=quantity,
+        unit=unit,
+    )
+
+
+def _openai_money(value: object) -> float | None:
+    """The dollars of an amount of OpenAI's report, or None for no amount,
+    another currency or less than nothing."""
+    money = obj(value)
+    dollars = money.get("value")
+    if isinstance(dollars, bool) or not isinstance(dollars, int | float):
+        return None
+    if not _usd(money.get("currency")) or not math.isfinite(dollars) or dollars < 0:
+        return None
+    return float(dollars)
+
+
+def _openai_quantity(result: dict) -> tuple[float | None, str]:
+    """What a line counted and in which unit, which the report states when it
+    is split by line item."""
+    quantity, unit = result.get("quantity"), result.get("quantity_unit")
+    known = _OPENAI_UNITS.get(unit) if isinstance(unit, str) else None
+    if known is None or isinstance(quantity, bool):
+        return None, ""
+    if not isinstance(quantity, int | float) or not math.isfinite(quantity):
+        return None, ""
+    name, times, per = known
+    return (quantity * times / per, name) if quantity > 0 else (None, "")
 
 
 def _charges(
@@ -310,6 +353,9 @@ def _added_up(lines: list[_Line]) -> Iterable[_Line]:
                 amount=first.amount + line.amount,
                 list_amount=_sum(first.list_amount, line.list_amount),
                 requests=_sum(first.requests, line.requests),
+                quantity=_sum(first.quantity, line.quantity)
+                if first.unit == line.unit
+                else None,
             )
         found[key] = line
     return found.values()
@@ -331,6 +377,8 @@ def _charge(
     ]
     if line.requests:
         quantity, unit = float(line.requests), "Requests"
+    elif line.quantity:
+        quantity, unit = line.quantity, line.unit
     else:
         # FOCUS wants a quantity on every usage row and the report has
         # none: the charge is stated over its period, in hours.
@@ -352,7 +400,7 @@ def _charge(
         amount_usd=line.amount,
         detail=", ".join(notes),
         list_usd=line.list_amount,
-        quantity_stated=not line.requests,
+        quantity_stated=not (line.requests or line.quantity),
     )
 
 

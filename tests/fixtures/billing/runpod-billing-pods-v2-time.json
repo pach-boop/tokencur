@@ -1,0 +1,30 @@
+{
+ "captured_at": "20261222T000000Z",
+ "request_url": "https://api.runpod.io/v2/billing/pods?startTime=2026-12-20T00:00:00Z&endTime=2026-12-21T00:00:00Z&bucketSize=day",
+ "response": {
+  "records": [
+   {
+    "startTime": "2026-12-20T00:00:00Z",
+    "endTime": "2026-12-21T00:00:00Z",
+    "podId": "pod-theta",
+    "totalAmount": 12.34,
+    "gpuAmount": 11.1,
+    "cpuAmount": 0,
+    "diskAmount": 1.24,
+    "timeBilledMs": 43200000,
+    "diskSpaceBilledGb": 50
+   },
+   {
+    "startTime": "2026-12-20T00:00:00Z",
+    "endTime": "2026-12-21T00:00:00Z",
+    "podId": "pod-iota",
+    "totalAmount": 0.05,
+    "gpuAmount": 0,
+    "cpuAmount": 0,
+    "diskAmount": 0.05,
+    "timeBilledMs": 0,
+    "diskSpaceBilledGb": 20
+   }
+  ]
+ }
+}
