@@ -29,12 +29,32 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   and priced to match. In the FOCUS export the higher one is a SKU price of its
   own (`.../prompt-over-100k`), and both name their tier in `SkuPriceDetails`
   as `x_PromptLength`.
+- **`tokencur budget`: what each budget has spent, while it is being spent**
+  (ADR 0026). `budgets.json` gives each budget an amount of usage value for
+  each session, the plan's five-hour window, a day, a week or a month, and can
+  narrow it to a session, a directory or a model family. The command shows the
+  value spent, its share, its pace, when the amount runs out at that pace and
+  the alerts crossed: 70% and 90% by default, the amount itself always, and a
+  context size if you set one. `--session ID --usd 12` needs no file, `--json`
+  is for scripts, and the exit code is 3 when an alert was crossed. A model
+  without a published price counts as it does in `limits`, at an estimate that
+  each figure tells apart; calls with no estimate either are named, never read
+  as $0, and make the exit code 4 when no alert was crossed.
+- **`tokencur budget --watch`** waits and prints each alert once. It looks at
+  the logs' sizes and times, and measures only when one of them moved: about a
+  minute of CPU a day on 3,000 transcripts.
+- **A Claude Code hook that tells the session itself.** `budget-alert`, in
+  `contrib/claude-code`, adds each alert to what the agent reads before its
+  next call, once, and shows it to you.
 
 ### Changed
 
 - **The report and the price card name the card's one proxy rate.** Kimi's
   coding alias has no published price and is valued at Kimi K2.6's; it counted
   like any other price.
+- **The Claude Code status line and hooks start about a third faster**: they
+  load what they need to run a program only when they run one. A percentage
+  that an estimate moves reads `~68%`.
 
 ### Fixed
 

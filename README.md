@@ -116,6 +116,7 @@ tokencur import openai-costs FILE     # billed cost: a saved OpenAI costs report
 tokencur outcomes [REPO...]    # usage value per commit, repository by repository
 tokencur outcomes --sessions   # usage value per change that landed and stayed
 tokencur limits                # how close the 5-hour and weekly plan limits are
+tokencur budget                # what each budget has spent, its pace and its alerts
 ```
 
 `tokencur --help` lists every command, and `python -m tokencur` works the same.
@@ -469,6 +470,81 @@ Only `tokencur limits` looks for limit hits (a fast filter over the logs, about
 a second on a 1 GB history), so other commands stay as fast as before
 ([ADR 0014](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0014-plan-limits-from-the-agents-quota-metadata.md)).
 
+## Budgets: an alert while there is still something to decide
+
+A report says what a session cost once it is over. `tokencur budget` sets what
+the agents are spending against what you meant to spend, while they spend it.
+Budgets live in `budgets.json`, in the current directory or else in
+`~/.config/tokencur/`:
+
+```json
+{"budgets": {
+  "five hours":     {"period": "5h", "usd": 150},
+  "each session":   {"period": "session", "usd": 12, "context": 300000},
+  "client x":       {"period": "month", "usd": 400, "directory": "~/client-x"},
+  "Fable per week": {"period": "week", "usd": 90, "model": "fable", "alerts": [0.5, 0.9]}
+}}
+```
+
+```text
+budget                   since              spent       of  used       pace              at that pace  alerts crossed
+five hours               Wed 12-16 11:10   $15.57  $150.00   10%    $6.62/h          ends near $29.36               —
+each session · 3f9c1d2e  Wed 12-16 11:15    $8.83   $12.00   73%    $2.94/h  runs out Wed 12-16 15:09             70%
+each session · b81e07aa  Wed 12-16 12:25    $6.74   $12.00   56%    $3.67/h  runs out Wed 12-16 15:30         context
+client x                 Tue 12-01 00:00  $170.16  $400.00   42%  $9.93/day         ends near $323.15               —
+Fable per week           Mon 12-14 00:00   $38.94   $90.00   43%          —                         —               —
+
+each session · b81e07aa reads 312k tokens of context a call, past the 300k set: the longer it gets, the more each call costs
+```
+
+- **The period** is `session` (the amount is for each session, and the view
+  lists the ones at work), `5h` (the plan's five-hour window, where `tokencur
+  limits` places it), `day`, `week` (from Monday) or `month`, in your time zone.
+- **What counts** is every call, unless `session` (an id, or how it starts),
+  `directory` (where the agent ran, or below it) or `model` (a family, such as
+  `fable`, `opus 5.5` or `gpt-5`) narrows it.
+- **Alerts** warn at 70% and 90%, or at the shares `alerts` names; the amount
+  itself always does. `context` adds one for a session whose calls read that
+  many tokens, since a long context makes every call dearer.
+- **The pace** is the last hour's (the last day's for a week, the last 7 days'
+  for a month), and says when the amount runs out or what the period ends near.
+- **A new model counts before it has a price,** at the rates of its nearest
+  older relative, and each figure says how much of it is an estimate
+  ([ADR 0025](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0025-a-new-model-never-goes-blind.md)).
+  With no such relative its calls are said out loud, never read as $0: the
+  budget reads "at least", and an alert of its own names the model.
+
+One session needs no file: `tokencur budget --session 3f9c1d2e --usd 12`.
+`--json` prints the same figures for scripts, and the exit code says whether
+there is something to look at:
+
+| Exit code | |
+|---|---|
+| 0 | no alert crossed |
+| 3 | an alert crossed |
+| 4 | none crossed, but some calls have no price, not even an estimated one, and are not counted |
+| 1, 2 | an error, bad arguments |
+
+`tokencur budget --watch` waits, and prints each alert once, as it is crossed.
+Every minute it looks at the logs' sizes and times, and it measures only when
+one of them moved: about a minute of CPU a day on 3,000 transcripts. It ends
+when the session it is about has spent its amount, or when nothing was logged
+for 30 minutes and no Claude Code session that could still spend is open. It
+keeps the budgets it started with, so start it again after a change to the
+file. Each alert comes out as it happens, so a script can act on it:
+
+```bash
+tokencur budget --watch | while read -r alert; do notify-send "$alert"; done
+```
+
+To put each alert into the Claude Code session it concerns, where the agent
+reads it before its next call and you see it too, wire the `budget-alert` hook
+in [`contrib/claude-code/`](https://github.com/pach-boop/tokencur/tree/main/contrib/claude-code#budget-alerts).
+
+A budget is usage value at list prices, not money paid, and an alert stops
+nothing: what to do about it is yours to decide
+([ADR 0026](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0026-budgets-measured-while-they-are-spent.md)).
+
 ## Money concepts (read before quoting numbers)
 
 tokencur's headline figures are **not** a bill. Three money concepts, kept
@@ -579,7 +655,9 @@ a row it could not read. A person makes the change
 - Claude Code's subagents (Task and workflow agents) never log their calls'
   final output count. Once a session closes, tokencur fills it in from Claude
   Code's counters, in even shares over those calls (ADR 0017); until then a
-  session's subagent output reads low.
+  session's subagent output reads low, and a budget's alert can come late. On
+  the maintainer's 246 sessions with subagents, what was missing until they
+  closed was 11% of their value together, and 33% in the worst one.
 - Usage value per commit counts commits on the checked-out branch, and a commit
   says nothing about size or quality. Usage logged before tokencur 0.3 kept no
   working directory; it is attributed only if its log is still on disk.

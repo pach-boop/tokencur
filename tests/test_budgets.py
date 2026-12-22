@@ -110,6 +110,16 @@ def test_each_budget_is_read_by_name(tmp_path):
     ]
 
 
+def test_the_readmes_example_can_be_used_as_it_is(tmp_path):
+    readme = Path(__file__).parent.parent.joinpath("README.md").read_text("utf-8")
+    blocks = re.findall(r"```json\n(.*?)```", readme, re.DOTALL)
+    (example,) = (block for block in blocks if '"budgets"' in block)
+
+    found = budgets.load_budgets(_file(tmp_path, example))
+
+    assert [b.period for b in found] == ["5h", "session", "month", "week"]
+
+
 def test_a_directory_starts_at_home_or_at_the_file(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
