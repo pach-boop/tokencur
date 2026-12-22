@@ -70,7 +70,7 @@ pass and are not repeated.
 | `PricingCategory` | "Standard" at an agreed rate, "Committed" under a commitment discount, "Dynamic" if the provider can change it at any time | read | Met, as read: every row is "Standard". L8, L11 |
 | `ListUnitPrice`, `ContractedUnitPrice`, `PricingQuantity` | Never null on usage or a purchase. Price × quantity is exactly the cost | `test_every_row_has_a_quantity_and_its_prices`, validator | Met |
 | `ConsumedQuantity`, `ConsumedUnit` | Only on usage, and never null there. A cached token is counted on the cache's row and on no other | `test_only_usage_consumes`, `tests/test_focus.py` | Met: 0 on the row of an unused fee. L5 |
-| `SkuPriceDetails` | `TokenDirection` and `TokenCacheAction` only where they are true of every token the price meters | `test_token_properties_say_what_each_row_meters` | Met. Codex input has no `TokenCacheAction`: its logs do not say what was written to the cache |
+| `SkuPriceDetails` | `TokenDirection` and `TokenCacheAction` only where they are true of every token the price meters | `test_token_properties_say_what_each_row_meters` | Met. Codex input has no `TokenCacheAction`: its logs count what was written to the cache only since July 2026, and a call does not say whether its log did |
 | `SkuPriceDetails` | FOCUS's own property where there is one, `x_` before any other, plain values | `test_price_properties_are_the_ones_focus_defines_or_custom` | Met: see [custom properties](#custom-price-properties) |
 
 ### Who, what and where
@@ -132,12 +132,14 @@ The validator evaluates every MUST of the other columns, and they pass:
    has no row: the command says how many there were.
 4. **Bills with no list price.** RunPod, OpenAI and Anthropic's legacy report give
    one amount. `ListCost` and `ContractedCost` repeat it, whatever discount is
-   already in it. Only Anthropic's beta report gives a list amount.
+   already in it. Only Anthropic's beta report and, for days since 17 December
+   2026, OpenAI's give a list amount.
 5. **Bills with no quantity.** The row then states the length of its period, in
    hours, and its unit price is the amount divided by it. `ChargeDescription` says
    so. That is not the unit of the price list, which has tokens for models and GB
-   per month for storage. RunPod and OpenAI have since added quantities to their
-   APIs. tokencur does not read them yet.
+   per month for storage. Since late 2026 RunPod gives the time billed, and OpenAI,
+   on a report split by line item, what each one counted: those rows have it. A
+   RunPod network volume is then in hours of storage, still not in its list's unit.
 6. **Fees as you declare them.** A fee is the `monthly_usd` of the plan, charged by
    the agent's provider each month from its `from` day. Taxes, credits, a yearly
    price, another currency or a plan bought through an app store are not in the
@@ -205,7 +207,7 @@ FOCUS has no property for these, so `SkuPriceDetails` has its own. All are text.
 | Property | What it says |
 |---|---|
 | `x_TokenType` | `input`, `output`, `cache read` or `cache write`: the two FOCUS token properties in one |
-| `x_CacheTtl` | How long a cache write is kept, `5m` or `1h` |
+| `x_CacheTtl` | How long a cache write is kept, `5m` or `1h`. Only where the log says it: Claude Code's does |
 | `x_RequestOptions` | The options that changed the price, joined with `+`: `batch`, `fast`, `us` |
 | `x_PromptLength` | Which price the length of the prompt picked, on a model that has two |
 | `x_PricedAs` | The model whose public price stands in for one that has none |

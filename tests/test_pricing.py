@@ -317,3 +317,13 @@ def test_rates_need_no_record_in_hand():
                 record.model, day, modifiers, prompt > LONG_PROMPT_TOKENS
             ) == rates_for_record(record)
     assert rates_for_call("some-future-model", day, "us", True) is None
+
+
+@pytest.mark.parametrize("model", ["gpt-5.4", "kimi-k2.7-code"])
+def test_a_written_token_with_no_price_of_its_own_costs_what_input_does(model):
+    """It is input like any other: at the $0 of its missing price, a prompt
+    would cost less the more of it was written."""
+    rates = rates_for(model)
+
+    assert (rates.cache_write_5m, rates.cache_write_1h) == (0, 0)
+    assert rates.written_5m == rates.written_1h == rates.input > 0

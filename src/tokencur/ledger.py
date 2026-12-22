@@ -146,7 +146,8 @@ _V4_CHARGES = """CREATE TABLE IF NOT EXISTS charges (
 )"""
 # A later bill of the same charge replaces the money. Its usage replaces
 # the stored usage unless the stored usage was measured and the new one is
-# only stated over the period: RunPod's API v1 gave GPU time, v2 gives none.
+# only stated over the period: RunPod's API v1 gave GPU time, and v2 gave
+# none until late 2026.
 _USAGE_FIELDS = ("quantity", "unit", "detail", "quantity_stated")
 _KEEP_MEASURED = "excluded.quantity_stated AND NOT charges.quantity_stated"
 _UPSERT_CHARGE = (

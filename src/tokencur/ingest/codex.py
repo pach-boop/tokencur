@@ -9,11 +9,17 @@ active model and working directory come from ``session_meta`` /
 Only usage metadata is kept — never message content.
 
 Mapping notes:
-- OpenAI's ``input_tokens`` includes cached tokens; the non-cached
-  input is ``input_tokens - cached_input_tokens``.
+- OpenAI's ``input_tokens`` includes the tokens read from the cache
+  (``cached_input_tokens``) and those written to it
+  (``cache_write_input_tokens``), each billed at one rate: the input left
+  is what was neither.
 - ``output_tokens`` already includes reasoning tokens
   (``reasoning_output_tokens`` is an informational subset).
-- OpenAI bills no cache-write premium, so write tiers are zero.
+- Codex logs the tokens written to the cache since July 2026, without how
+  long they are kept. OpenAI bills them, since GPT-5.6, at 1.25 times the
+  input rate for 30 minutes, its default, and at 2.5 times for 12 hours:
+  they go in the shorter tier. In a log without the count they are in the
+  input, at its rate.
 - Codex re-sends an unchanged report under a new timestamp (alongside
   rate-limit updates). Each event also carries the session's running
   ``total_token_usage``; only an event that moves it is a new model
@@ -99,23 +105,13 @@ class _FilePart:
 #: ties one to others is a call both hold.
 READER = Reader(
     source="codex",
-    read_version=1,
+    read_version=2,  # 2: tokens written to the cache
     join_version=1,
     files=cache.log_files,
     read=lambda root, path: _read_file(path),
     load=_FilePart.from_json,
     links=lambda part: {f"call:{content_key(r.record_id)}" for r in part.records},
     join=lambda root, parts: Joined(list(_join(parts, ScanStats()))),
-    first_keys=frozenset(
-        {
-            # 0.17.0 and 0.17.1
-            "d4d0958f2569644cf7f815c76565177dc4ebe0c8e0a77a3253098a3971095ad7",
-            # main between 0.17.1 and 0.18.0
-            "8538b013b6608926f8b65eeaee116fca31973970a4306a5f518eec0705ec6a5c",
-            # 0.18.0
-            "ae979875f02b761e7f67aeb27acf67cb7497bdbe9503ad49f72d86c985521511",
-        }
-    ),
 )
 
 
@@ -173,6 +169,7 @@ def _parse_file(path: Path, stats: ScanStats) -> Iterator[UsageRecord]:
                 try:
                     input_total = count(usage.get("input_tokens"))
                     cached = count(usage.get("cached_input_tokens"))
+                    written = count(usage.get("cache_write_input_tokens"))
                     output = count(usage.get("output_tokens"))
                 except Malformed:
                     stats.malformed += 1
@@ -185,10 +182,10 @@ def _parse_file(path: Path, stats: ScanStats) -> Iterator[UsageRecord]:
                     workspace=workspace,
                     session_id=session_id,
                     model=model,
-                    input_tokens=max(input_total - cached, 0),
+                    input_tokens=max(input_total - cached - written, 0),
                     output_tokens=output,
                     cache_read_tokens=cached,
-                    cache_write_5m_tokens=0,
+                    cache_write_5m_tokens=written,
                     cache_write_1h_tokens=0,
                     source="codex",
                     # token_count events carry no request id: the session

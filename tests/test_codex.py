@@ -1,9 +1,14 @@
 import json
 
+import pytest
+
 from tokencur.ingest.codex import iter_usage_records
+from tokencur.pricing import record_cost_usd
 
 
-def _token_count(ts: str, input_tokens: int, cached: int, output: int) -> str:
+def _token_count(
+    ts: str, input_tokens: int, cached: int, output: int, **more: int
+) -> str:
     return json.dumps(
         {
             "type": "event_msg",
@@ -16,6 +21,7 @@ def _token_count(ts: str, input_tokens: int, cached: int, output: int) -> str:
                         "cached_input_tokens": cached,
                         "output_tokens": output,
                         "reasoning_output_tokens": 3,
+                        **more,
                     }
                 },
             },
@@ -274,3 +280,31 @@ def test_calls_keep_the_working_directory_of_their_turn(tmp_path):
 
     assert [r.cwd for r in records] == ["/home/dev/app", "/home/dev/lib"]
     assert {r.workspace for r in records} == {"app"}  # where the session began
+
+
+@pytest.mark.parametrize(
+    ("model", "cost"),
+    [
+        # 100 of input at $5, 600 read at $0.50, 300 written at $6.25.
+        ("gpt-5.6-sol", 100 * 5 + 600 * 0.5 + 300 * 6.25),
+        # No price for a write: OpenAI bills those 300 as the rest of the
+        # input, at $2.50. They were once worth $0 on such a model.
+        ("gpt-5.4", 400 * 2.5 + 600 * 0.25),
+    ],
+)
+def test_a_token_written_to_the_cache_is_billed_once(model, cost, tmp_path):
+    """OpenAI: "input tokens use the uncached-input, cached-input, or
+    cache-write rate"."""
+    log = tmp_path / "rollout-x.jsonl"
+    turn = {"type": "turn_context", "payload": {"model": model}}
+    call = _token_count(
+        "2026-12-08T10:00:00.000Z", 1000, 600, 0, cache_write_input_tokens=300
+    )
+    log.write_text(f"{json.dumps(turn)}\n{call}\n", encoding="utf-8")
+
+    (record,) = iter_usage_records(tmp_path)
+
+    assert (record.input_tokens, record.cache_read_tokens) == (100, 600)
+    assert (record.cache_write_5m_tokens, record.cache_write_1h_tokens) == (300, 0)
+    assert record.prompt_tokens == 1000
+    assert record_cost_usd(record) == pytest.approx(cost / 1_000_000)

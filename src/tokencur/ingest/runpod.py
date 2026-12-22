@@ -11,8 +11,11 @@ response reads too. Two shapes read:
   ``gpuAmount``, ``cpuAmount`` and ``diskAmount``. A network volume
   record has the ``networkVolumeId`` and ``totalAmount``, split into
   ``standardAmount`` and ``highPerformanceAmount``: the storage the pod
-  records leave out. v2 gives no usage time, so its charges are stated
-  over their bucket, in hours (ADR 0020).
+  records leave out. Both give the time billed (``timeBilledMs``) and the
+  largest disk or volume billed (``diskSpaceBilledGb``, a size, not usage).
+  A capture saved before v2 gave them, and a pod billed for its disk alone,
+  have no time: those charges are stated over their bucket, in hours
+  (ADR 0020).
 - REST API v1 (``GET https://rest.runpod.io/v1/billing/pods``, gone
   since November 2026), whose saved captures still import: a list of
   rows with the dollars (``amount``), the GPU time billed
@@ -56,7 +59,7 @@ _VOLUME_PARTS: _Parts = (
     ("standardAmount", "standard storage"),
     ("highPerformanceAmount", "high-performance storage"),
 )
-_STATED = "no usage time in RunPod's API v2: stated over the period"
+_STATED = "no usage time in the bill: stated over the period"
 
 
 def iter_charges(path: Path) -> Iterator[BilledCharge]:
@@ -100,6 +103,10 @@ def _v2_charge(row: object) -> BilledCharge | None:
     split = ", ".join(
         f"{label} ${_part(row, key):.4f}" for key, label in parts if _part(row, key)
     )
+    size = _part(row, "diskSpaceBilledGb")
+    held = f"{size:g} GB {'disk' if pod else 'volume'}" if size else ""
+    hours = _part(row, "timeBilledMs") / 3_600_000
+    stated = not hours
     begin = _fmt(start)
     return BilledCharge(
         source="runpod",
@@ -110,16 +117,16 @@ def _v2_charge(row: object) -> BilledCharge | None:
         service=service,
         resource_id=resource,
         resource_type=kind,
-        quantity=(end - start).total_seconds() / 3600,
+        quantity=hours or (end - start).total_seconds() / 3600,
         unit="Hours",
         amount_usd=float(amount),
-        detail="; ".join(note for note in (split, _STATED) if note),
-        quantity_stated=True,
+        detail="; ".join(n for n in (split, held, _STATED if stated else "") if n),
+        quantity_stated=stated,
     )
 
 
 def _part(row: dict, key: str) -> float:
-    """One part of a v2 record's total, or 0 when it is not money."""
+    """One figure of a v2 record, or 0 when it is not a plain amount."""
     value = row.get(key)
     return float(value) if _money(value) else 0.0
 

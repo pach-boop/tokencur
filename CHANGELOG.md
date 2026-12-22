@@ -5,6 +5,37 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-22
+
+### Fixed
+
+- **A token written to the cache is never worth $0.** Where a model has no price
+  for it (OpenAI's before GPT-5.6, Kimi's before K3) it is an input token like
+  any other, and now costs the same in every view and in the export. Those that
+  Kimi Code logs on such a model were at $0.
+- **Codex's cache writes have their own price.** Codex counts them since July
+  2026, and since GPT-5.6 OpenAI bills them at 1.25 times the input. tokencur
+  took them for input. The first run reads Codex's logs once again.
+- **A row says how long a cache write is kept only when the log does.** Codex's
+  and Kimi Code's take the SKU `<model>/cache-write` and no `x_CacheTtl`. Kimi
+  Code's said `5m`, which its logs do not.
+- **`docs/RESEARCH.md`** no longer calls a green run of the validator a claim of
+  conformance, nor says that FOCUS has an example of OpenAI usage.
+
+### Added
+
+- **The time RunPod bills**, which its API v2 gives again for pods and network
+  volumes, is the quantity of their charges, with the size of the disk or volume
+  in the detail (ADR 0020). Charges without it are stated over their period.
+- **What each line of an OpenAI costs report counted** (tokens, images, hours of
+  storage...), when the report is split by line item, and its cost at list
+  prices, which OpenAI gives since 17 December 2026 (ADR 0018).
+
+### Security
+
+- **The package is built with tools locked by hash**, the ones they depend on
+  included (`.github/requirements/build.txt`).
+
 ## [0.19.0] - 2026-12-22
 
 ### Changed

@@ -78,8 +78,8 @@ def caching_roi(records: Iterable[UsageRecord]) -> list[Recommendation]:
         acc[0] += cached * rates.input / 1_000_000
         acc[1] += (
             r.cache_read_tokens * rates.cache_read
-            + r.cache_write_5m_tokens * rates.cache_write_5m
-            + r.cache_write_1h_tokens * rates.cache_write_1h
+            + r.cache_write_5m_tokens * rates.written_5m
+            + r.cache_write_1h_tokens * rates.written_1h
         ) / 1_000_000
     out = []
     for model, (no_cache, actual) in sums.items():

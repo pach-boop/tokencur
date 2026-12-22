@@ -13,6 +13,17 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: "chore(deps)"
+  # What builds the package, locked by hash with all it depends on: once a
+  # month, or it would be a pull request every week.
+  - package-ecosystem: pip
+    directory: /.github/requirements
+    schedule:
+      interval: monthly
+    groups:
+      build-tools:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
   - package-ecosystem: pip
     directory: /
     schedule:

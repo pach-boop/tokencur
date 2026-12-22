@@ -271,13 +271,14 @@ which you save yourself with an admin key (tokencur never fetches them):
 beta `analytics/cost`, and `tokencur import openai-costs FILE` reads OpenAI's
 `organization/costs`. A file can hold one response, a list of pages, or either
 wrapped as `{"request_url", "response"}`. These become AI rows in the FOCUS
-export with the amount in `BilledCost`; the beta's list amount becomes
-`ListCost`, the workspace, project, user or API key a line names goes to its own
-column, and a line with no request count is stated over its period in hours. One
-report covers the same money in one grouping (by model, by workspace, per
-day...), so an import that would add a second grouping on days already kept is
-refused rather than counting them twice. So is a report split by team, which
-repeats the cost of a person who is in two
+export with the amount in `BilledCost`. A list amount, where the report gives
+one, becomes `ListCost`, and the workspace, project, user or API key a line names
+goes to its own column. A line's quantity is its request count or, when OpenAI's
+report is split by line item, what it counted; with neither, it is stated over
+its period in hours. One report covers the same money in one grouping (by model,
+by workspace, per day...), so an import that would add a second grouping on days
+already kept is refused rather than counting them twice. So is a report split by
+team, which repeats the cost of a person who is in two
 ([ADR 0018](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0018-billed-ai-cost-from-saved-admin-reports.md)).
 **These importers are built and tested from the shapes the providers
 document; no real export has been checked against them yet.** OpenAI's spec
@@ -730,7 +731,9 @@ a row it could not read. A person makes the change
   200,000), which the snapshot does not keep: those calls are valued at the
   short-prompt price and read low.
 - Older log formats don't break down cache writes by TTL; totals are attributed to the
-  5-minute tier (slight underestimate), documented in the parser.
+  5-minute tier (slight underestimate), documented in the parser. Codex's never say
+  how long: they are valued at OpenAI's default, 30 minutes. Before July 2026 they do
+  not count them either, and those tokens are valued as input.
 - Daily buckets use the UTC dates recorded in the logs; a late-night local session can
   land on the next UTC day.
 - Targets FOCUS 1.5, with its AI Model Billing properties in `SkuPriceDetails`

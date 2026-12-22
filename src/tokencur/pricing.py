@@ -54,6 +54,18 @@ class ModelRates:
     #: every other model: one price, whatever the length.
     long_prompt: ModelRates | None = None
 
+    @property
+    def written_5m(self) -> float:
+        """What a token written to the cache costs. On a model with no price
+        for that it is an input token like any other, as on OpenAI's before
+        GPT-5.6 and on Kimi's before K3: never $0 (ADR 0002)."""
+        return self.cache_write_5m or self.input
+
+    @property
+    def written_1h(self) -> float:
+        """The same for a token kept the longer time."""
+        return self.cache_write_1h or self.input
+
     def at_length(self, long_prompt: bool) -> ModelRates:
         """The one set of rates a call pays, by whether its prompt is long."""
         if self.long_prompt is None:
@@ -393,8 +405,8 @@ def cost_at(rates: ModelRates, record: UsageRecord) -> float:
         record.input_tokens * rates.input
         + record.output_tokens * rates.output
         + record.cache_read_tokens * rates.cache_read
-        + record.cache_write_5m_tokens * rates.cache_write_5m
-        + record.cache_write_1h_tokens * rates.cache_write_1h
+        + record.cache_write_5m_tokens * rates.written_5m
+        + record.cache_write_1h_tokens * rates.written_1h
     ) / 1_000_000
 
 

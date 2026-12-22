@@ -199,16 +199,21 @@ def test_token_properties_say_what_each_row_meters(rows):
     for row in rows:
         details = json.loads(row["SkuPriceDetails"] or "{}")
         meters_tokens = row["PricingUnit"].endswith("Tokens")
+        if row["SkuId"] == "openai/gpt-fixture, tokens":
+            meters_tokens = False  # its bill does not say which tokens
         assert ("TokenDirection" in details) == meters_tokens
         if meters_tokens:
             kind = (row["ServiceName"], details["x_TokenType"])
             actions[kind].add(details.get("TokenCacheAction"))
     assert actions["Claude Code", "input"] == {"Uncached"}
-    assert actions["Codex CLI", "input"] == {None}  # its logs do not split writes
+    assert actions["Codex CLI", "input"] == {None}  # not all its logs split writes
     for service in ("Claude Code", "Codex CLI", "Kimi Code"):
         assert actions[service, "output"] == {None}
         assert actions[service, "cache read"] == {"Read"}
     assert actions["Claude Code", "cache write"] == {"Write"}
+    # OpenAI's "input" leaves out only the cache tokens it bills apart.
+    assert actions["OpenAI API", "input"] == {None}
+    assert actions["OpenAI API", "output"] == {None}
 
 
 def test_price_properties_are_the_ones_focus_defines_or_custom(rows):
@@ -299,7 +304,9 @@ def test_the_region_a_source_states_is_exported(rows):
 
 # --- formats -----------------------------------------------------------------
 
-_UNIT = re.compile(r"(\d+ )?(Tokens|Hours|GB|Requests|Subscriptions)")
+_UNIT = re.compile(
+    r"(\d+ )?(Tokens|Hours|GB|GiB-Hours|Requests|Images|Characters|Subscriptions)"
+)
 _NUMBER = re.compile(r"-?\d+(\.\d+)?([eE]-?\d+)?")
 _NUMERIC = (
     *("BilledCost", "EffectiveCost", "ListCost", "ContractedCost"),

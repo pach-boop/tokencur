@@ -76,3 +76,13 @@ charge again, and where the storage goes.
   to the ledger.
 - The disk GB v1 gave for a stopped pod stays on those charges. v2 gives
   only the disk's dollars, in the detail.
+
+## Update 2026-12-22: v2 gives the time again
+
+RunPod's reference now lists `timeBilledMs` and `diskSpaceBilledGb` on the
+records of pods and of network volumes. The captures of 2026-11-18 did not
+have them. A record with time is measured: its quantity is that time, in
+hours, and it replaces what an older capture only stated. The other figure is
+"a size, not usage", so it goes in the detail and in no quantity. A stopped
+pod pays for its disk and has no time, so its charge is stated over its
+bucket, as before.
