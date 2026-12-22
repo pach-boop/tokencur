@@ -520,7 +520,7 @@ def test_limits_reads_and_keeps_the_meter(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         sources, "DEFAULT_SOURCES", ((root, claude_code.iter_usage_records),)
     )
-    monkeypatch.setattr(cli, "load_records", lambda: RECORDS)
+    ledger.record(RECORDS)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     # The command reads the real clock, and a reading counts only while its
     # window is open: the week in this state file closed on 2026-10-21.
@@ -543,7 +543,7 @@ def test_limits_warns_in_one_line_when_the_meter_is_reshaped(
     monkeypatch.setattr(
         sources, "DEFAULT_SOURCES", ((root, claude_code.iter_usage_records),)
     )
-    monkeypatch.setattr(cli, "load_records", lambda: RECORDS)
+    ledger.record(RECORDS)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     (tmp_path / ".claude.json").write_text(
         json.dumps({"cachedUsageUtilization": {"fetchedAtMs": FETCHED_MS}}),
@@ -554,10 +554,10 @@ def test_limits_warns_in_one_line_when_the_meter_is_reshaped(
 
     captured = capsys.readouterr()
     json.loads(captured.out)  # the JSON stays clean for scripts
-    warnings = captured.err.splitlines()
-    assert len(warnings) == 1
-    assert warnings[0].startswith("warning: claude-code: the usage meter")
-    assert warnings[0].endswith("(see `tokencur doctor`)")
+    status, warning = captured.err.splitlines()
+    assert status.startswith("ledger: 2 records")
+    assert warning.startswith("warning: claude-code: the usage meter")
+    assert warning.endswith("(see `tokencur doctor`)")
 
 
 # Found in review
@@ -831,7 +831,7 @@ def test_limits_keeps_a_model_limit_in_the_ledger(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(
         sources, "DEFAULT_SOURCES", ((root, claude_code.iter_usage_records),)
     )
-    monkeypatch.setattr(cli, "load_records", lambda: FABLE_RECORDS)
+    ledger.record(FABLE_RECORDS)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(limits, "limits", partial(limits.limits, now=NOW))
     _model_limits(tmp_path / ".claude.json")

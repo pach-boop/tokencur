@@ -3,7 +3,8 @@
 ``DEFAULT_SOURCES`` lists the local logs tokencur knows how to read.
 ``update_ledger()`` takes what is new in them into the ledger, and every
 command reads the ledger, so its totals never shrink when an agent deletes
-old logs (see ``tokencur.ledger``): ``load_records()`` gives the full history.
+old logs (see ``tokencur.ledger``): ``load_records()`` gives the full
+history call by call, ``load_hourly()`` the same history added up by hour.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from tokencur import incremental, ledger
 from tokencur.ingest import claude_code, codex, kimi_code
-from tokencur.records import UsageRecord
+from tokencur.records import UsageRecord, UsageSum
 
 Source = tuple[Path, Callable[[Path], Iterator[UsageRecord]]]
 
@@ -58,3 +59,12 @@ def load_records(
     """Update the ledger from ``sources`` and return its full history."""
     update_ledger(sources, ledger_path)
     return ledger.read(ledger_path)
+
+
+def load_hourly(
+    sources: tuple[Source, ...] | None = None, ledger_path: Path | None = None
+) -> list[UsageSum]:
+    """Update the ledger from ``sources`` and return its full history added
+    up by hour, for figures that need no single call."""
+    update_ledger(sources, ledger_path)
+    return ledger.read_hourly(ledger_path)

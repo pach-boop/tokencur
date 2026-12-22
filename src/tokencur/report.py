@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
+from collections.abc import Sequence
 
 from tokencur.focus import provider_for
 from tokencur.pricing import (
@@ -25,14 +26,15 @@ from tokencur.pricing import (
     provenance,
     proxy_for,
     record_cost_usd,
+    record_day,
     value_or_estimate,
 )
-from tokencur.records import BilledCharge, UsageRecord, parse_timestamp
+from tokencur.records import BilledCharge, UsageRecord
 from tokencur.terminal import table
 
 
 def summarize(
-    records: list[UsageRecord],
+    records: Sequence[UsageRecord],
     period: str | None = None,
     discounts: dict[str, float] | None = None,
     fx: tuple[str, float] | None = None,
@@ -44,7 +46,8 @@ def summarize(
     providers: real money) get their own total, never added to showback.
     A model without a published price is in no total: its calls are counted
     apart, with an estimate where an older relative allows one. The curated
-    card's proxy rates are in the totals, and named (ADR 0002)."""
+    card's proxy rates are in the totals, and named (ADR 0002). ``records``
+    may be single calls or their sums by hour (``UsageSum``)."""
     by_model: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     by_day: dict[str, float] = defaultdict(float)
     by_source: dict[str, float] = defaultdict(float)
@@ -56,19 +59,19 @@ def summarize(
     for r in records:
         cost = record_cost_usd(r)
         if cost is None:
-            unpriced[r.model] += 1
+            unpriced[r.model] += r.calls
             if (worth := value_or_estimate(r)) is not None:
-                estimates.append(Estimate(r.model, worth.relative, 1, worth.usd))
+                estimates.append(Estimate(r.model, worth.relative, r.calls, worth.usd))
             continue
         by_source[r.source] += cost
         agg = by_model[r.model]
-        agg["calls"] += 1
+        agg["calls"] += r.calls
         agg["input"] += r.input_tokens
         agg["output"] += r.output_tokens
         agg["cache_read"] += r.cache_read_tokens
         agg["cache_write"] += r.cache_write_5m_tokens + r.cache_write_1h_tokens
         agg["cost"] += cost
-        by_day[r.date if parse_timestamp(r.timestamp) else "undated"] += cost
+        by_day[str(record_day(r) or "undated")] += cost
         total_cost += cost
         contracted += cost * (1.0 - (discounts or {}).get(provider_for(r.source), 0.0))
 
@@ -91,10 +94,13 @@ def summarize(
             f"{agg['cache_write']:,.0f}",
             f"{agg['cost']:,.2f}",
         )
-        for model, agg in sorted(by_model.items(), key=lambda kv: -kv[1]["cost"])
+        for model, agg in sorted(
+            by_model.items(), key=lambda kv: (-kv[1]["cost"], kv[0])
+        )
     ]
+    calls = sum(r.calls for r in records)
     lines = [
-        f"tokencur report — {len(records)} model call{'s' * (len(records) != 1)}"
+        f"tokencur report — {calls} model call{'s' * (calls != 1)}"
         f"{f' {period}' if period else ''}, "
         "list rates in force on each call's day (API-equivalent list cost)",
         f"reproducible with {provenance()}",
@@ -103,10 +109,10 @@ def summarize(
     ]
     if len(by_source) > 1:
         lines += ["", "by source:"]
-        for source, cost in sorted(by_source.items(), key=lambda kv: -kv[1]):
+        for source, cost in sorted(by_source.items(), key=_most_first):
             lines.append(f"  {source:<14}${cost:,.2f}")
     lines += ["", "daily cost (top 10 days):"]
-    for day, cost in sorted(by_day.items(), key=lambda kv: -kv[1])[:10]:
+    for day, cost in sorted(by_day.items(), key=_most_first)[:10]:
         lines.append(f"  {day:<10}  ${cost:,.2f}")
     lines += ["", f"API-EQUIVALENT TOTAL (showback): ${total_cost:,.2f}"]
     if fx:
@@ -143,6 +149,11 @@ def summarize(
     for estimate in add_up(estimates):
         lines.append(f"  estimate, in no total above: {estimate}")
     return "\n".join(lines)
+
+
+def _most_first(named: tuple[str, float]) -> tuple[float, str]:
+    name, cost = named
+    return -cost, name
 
 
 def _converted(usd: float, fx: tuple[str, float]) -> str:

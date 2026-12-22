@@ -42,15 +42,26 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
+from abc import ABC, abstractmethod
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from copy import copy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 
+from tokencur import ledger
 from tokencur.observatory import plans_of
 from tokencur.pricing import Estimate, add_up, provenance, value_or_estimate
-from tokencur.records import LimitHit, MeterReading, UsageRecord, parse_timestamp
+from tokencur.records import (
+    LimitHit,
+    MeterReading,
+    UsageRecord,
+    UsageSum,
+    parse_timestamp,
+)
 
 #: The windows tokencur knows, by the ``rateLimitType`` Claude Code logs.
 WINDOWS = {"five_hour": timedelta(hours=5), "seven_day": timedelta(days=7)}
@@ -186,48 +197,167 @@ def user_plans_path() -> Path:
     return Path(config) / "tokencur" / "subscriptions.json"
 
 
-class _Timeline:
-    """Claude Code usage value over time, for sums over any interval."""
+class Usage(ABC):
+    """Claude Code's usage over time: all that ``limits`` asks of it. Every
+    span is ``[start, end)``."""
 
-    def __init__(self, records: list[UsageRecord]) -> None:
-        points = []
-        self.unpriced: list[tuple[datetime, str]] = []
-        self.estimated: list[tuple[datetime, Estimate]] = []
-        for r in records:
-            moment = parse_timestamp(r.timestamp)
-            if r.source != _SOURCE or moment is None:
-                continue
-            worth = value_or_estimate(r)
-            if worth is None:
-                self.unpriced.append((moment, r.model))
-                continue
-            points.append((moment, worth.usd))
-            if worth.relative:
-                estimate = Estimate(r.model, worth.relative, 1, worth.usd)
-                self.estimated.append((moment, estimate))
-        points.sort(key=lambda p: p[0])
-        self.times = [t for t, _ in points]
-        self._sums = [0.0]
-        for _, cost in points:
-            self._sums.append(self._sums[-1] + cost)
-
+    @abstractmethod
     def value(self, start: datetime, end: datetime) -> float:
-        """Usage value of the calls in ``[start, end)``."""
-        if end <= start:
-            return 0.0
-        lo, hi = bisect_left(self.times, start), bisect_left(self.times, end)
-        return self._sums[hi] - self._sums[lo]
+        """Usage value of the calls in the span, a model without a
+        published price counted at its older relative's (ADR 0025)."""
 
+    @abstractmethod
     def estimates(self, start: datetime, end: datetime) -> list[Estimate]:
         """The part of ``value`` at an older relative's rates, by model."""
-        return add_up(e for moment, e in self.estimated if start <= moment < end)
+
+    @abstractmethod
+    def unpriced(self, start: datetime, end: datetime) -> dict[str, int]:
+        """The calls in the span that ``value`` leaves out, by model."""
+
+    @abstractmethod
+    def first_call(self, start: datetime, end: datetime) -> datetime | None:
+        """When the first of the calls that ``value`` counts was made."""
+
+    @abstractmethod
+    def only(self, keep: Callable[[str], bool]) -> Usage:
+        """The part of this usage by the models that ``keep`` accepts."""
 
     def value_estimated(self, start: datetime, end: datetime) -> float:
         return sum((e.usd for e in self.estimates(start, end)), 0.0)
 
 
+class _Timeline(Usage):
+    """Usage from records in memory: single calls, or sums of them."""
+
+    def __init__(self, records: Iterable[UsageRecord]) -> None:
+        points = []
+        self._records = []
+        self._unpriced: list[tuple[datetime, str, int]] = []
+        self._estimated: list[tuple[datetime, Estimate]] = []
+        for r in records:
+            moment = parse_timestamp(r.timestamp)
+            if r.source != _SOURCE or moment is None:
+                continue
+            self._records.append(r)
+            worth = value_or_estimate(r)
+            if worth is None:
+                self._unpriced.append((moment, r.model, r.calls))
+                continue
+            points.append((moment, worth.usd))
+            if worth.relative:
+                estimate = Estimate(r.model, worth.relative, r.calls, worth.usd)
+                self._estimated.append((moment, estimate))
+        points.sort(key=lambda p: p[0])
+        self._times = [t for t, _ in points]
+        self._sums = [0.0]
+        for _, cost in points:
+            self._sums.append(self._sums[-1] + cost)
+
+    def value(self, start: datetime, end: datetime) -> float:
+        if end <= start:
+            return 0.0
+        lo, hi = bisect_left(self._times, start), bisect_left(self._times, end)
+        return self._sums[hi] - self._sums[lo]
+
+    def estimates(self, start: datetime, end: datetime) -> list[Estimate]:
+        return add_up(e for moment, e in self._estimated if start <= moment < end)
+
+    def unpriced(self, start: datetime, end: datetime) -> dict[str, int]:
+        found: Counter[str] = Counter()
+        for moment, model, calls in self._unpriced:
+            if start <= moment < end:
+                found[model] += calls
+        return dict(found)
+
+    def first_call(self, start: datetime, end: datetime) -> datetime | None:
+        i = bisect_left(self._times, start)
+        return self._times[i] if i < len(self._times) and self._times[i] < end else None
+
+    def only(self, keep: Callable[[str], bool]) -> _Timeline:
+        return _Timeline(r for r in self._records if keep(r.model))
+
+
+_HOUR, _DAY = timedelta(hours=1), timedelta(days=1)
+
+
+class LedgerUsage(Usage):
+    """Usage as the ledger that ``conn`` has open holds it, at the cost of
+    the spans asked about and not of the whole history (ADR 0024).
+
+    A span is cut into whole hours, which come from the hourly rollup a day
+    at a time, and what is left of an hour at either end, which is added up
+    from its calls. Both are kept, since the spans overlap.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        ledger.begin_reading(conn)
+        self._conn = conn
+        self._keep: Callable[[str], bool] = lambda model: True
+        self._sums: dict[tuple[datetime, datetime], list[UsageSum]] = {}
+        self._timelines: dict[tuple[datetime, datetime], _Timeline] = {}
+
+    def value(self, start: datetime, end: datetime) -> float:
+        return sum((t.value(a, b) for t, a, b in self._cut(start, end)), 0.0)
+
+    def estimates(self, start: datetime, end: datetime) -> list[Estimate]:
+        return add_up(
+            each for t, a, b in self._cut(start, end) for each in t.estimates(a, b)
+        )
+
+    def unpriced(self, start: datetime, end: datetime) -> dict[str, int]:
+        found: Counter[str] = Counter()
+        for timeline, a, b in self._cut(start, end):
+            found.update(timeline.unpriced(a, b))
+        return dict(found)
+
+    def first_call(self, start: datetime, end: datetime) -> datetime | None:
+        for timeline, a, b in self._cut(start, end):
+            begins = timeline.first_call(a, b)
+            if begins is not None:  # in the hour that begins then
+                ends = min(begins + _HOUR, b)
+                calls = ledger.calls_between(self._conn, _SOURCE, begins, ends)
+                return _Timeline(calls).only(self._keep).first_call(begins, ends)
+        return None
+
+    def only(self, keep: Callable[[str], bool]) -> LedgerUsage:
+        part, kept = copy(self), self._keep
+        part._keep = lambda model: kept(model) and keep(model)
+        part._timelines = {}  # of other calls, from the same sums
+        return part
+
+    def _cut(
+        self, start: datetime, end: datetime
+    ) -> Iterator[tuple[_Timeline, datetime, datetime]]:
+        """The span in pieces, each with a timeline that can tell it."""
+        start, end = start.astimezone(UTC), end.astimezone(UTC)
+        while start < end:
+            hour = start.replace(minute=0, second=0, microsecond=0)
+            if start == hour and end - start >= _HOUR:
+                day = start.replace(hour=0)
+                last = end.replace(minute=0, second=0, microsecond=0)
+                stop = min(day + _DAY, last)
+                yield self._timeline(day, day + _DAY), start, stop
+            else:
+                stop = min(hour + _HOUR, end)
+                yield self._timeline(start, stop), start, stop
+            start = stop
+
+    def _timeline(self, start: datetime, end: datetime) -> _Timeline:
+        """The usage of a day by the hour, or of a part of an hour."""
+        span = start, end
+        if span not in self._timelines:
+            if span not in self._sums:
+                read = (
+                    ledger.hours_between if end - start == _DAY else ledger.sums_between
+                )
+                self._sums[span] = read(self._conn, _SOURCE, start, end)
+            kept = (s for s in self._sums[span] if self._keep(s.model))
+            self._timelines[span] = _Timeline(kept)
+        return self._timelines[span]
+
+
 def limits(
-    records: list[UsageRecord],
+    records: list[UsageRecord] | Usage,
     hits: list[LimitHit],
     subscriptions: dict | None,
     now: datetime | None = None,
@@ -243,14 +373,12 @@ def limits(
     and would otherwise land on the next plan.
     """
     now = now or datetime.now(UTC)
-    timeline = _Timeline(records)
+    timeline = records if isinstance(records, Usage) else _Timeline(records)
     plans = plans_of(subscriptions).get("Claude Code", [])
     own_limits = sorted(
         {r.kind.split(":", 1)[1] for r in readings if r.kind.startswith("seven_day:")}
     )
-    own_timeline = _Timeline(
-        [r for r in records if any(of_model(n, r.model) for n in own_limits)]
-    )
+    own_timeline = timeline.only(lambda m: any(of_model(n, m) for n in own_limits))
     first: dict[tuple[str, datetime], datetime] = {}
     other_kinds = set()
     implausible = 0
@@ -326,7 +454,7 @@ def limits(
         if (factor := _mix_factor(points)) is not None:
             mix = Mix(tuple(own_limits), factor, len(points))
     models = {
-        kind.split(":", 1)[1]: _model_week(kind, reading, records, now)
+        kind.split(":", 1)[1]: _model_week(kind, reading, timeline, now)
         for kind, reading in sorted(meter.items())
         if kind.startswith("seven_day:")
     }
@@ -335,10 +463,6 @@ def limits(
     starts += [c.resets_at - WINDOWS[c.kind] for c in ceilings]
     starts += [w.start for w in current.values() if w is not None]
     shown_from = min(starts)
-    unpriced: dict[str, int] = {}
-    for moment, model in timeline.unpriced:
-        if shown_from <= moment < now:
-            unpriced[model] = unpriced.get(model, 0) + 1
     return Limits(
         now=now,
         plan=plan_now,
@@ -349,7 +473,7 @@ def limits(
         plans_known=bool(plans),
         plans_from=plans_from,
         implausible=implausible,
-        unpriced=unpriced,
+        unpriced=timeline.unpriced(shown_from, now),
         estimates=timeline.estimates(shown_from, now),
         models=models,
         mix=mix,
@@ -364,12 +488,10 @@ def of_model(name: str, model: str) -> bool:
     return bool(slug) and f"-{slug}-" in f"-{model.lower()}-"
 
 
-def _model_week(
-    kind: str, meter: _Meter, records: list[UsageRecord], now: datetime
-) -> Window:
+def _model_week(kind: str, meter: _Meter, usage: Usage, now: datetime) -> Window:
     """The open week of one model's own limit, valued by its calls only."""
     name = kind.split(":", 1)[1]
-    timeline = _Timeline([r for r in records if of_model(name, r.model)])
+    timeline = usage.only(lambda model: of_model(name, model))
     start = meter.since or meter.resets - WINDOWS["seven_day"]
     window = Window(
         kind,
@@ -489,7 +611,7 @@ def _since_reset(
 
 
 def _measured(
-    points: tuple[tuple[datetime, float], ...], timeline: _Timeline, start: datetime
+    points: tuple[tuple[datetime, float], ...], timeline: Usage, start: datetime
 ) -> list[tuple[float, float]]:
     """``points`` as (usage value from ``start``, percent), leaving out the
     readings too low to tell or with almost no usage here."""
@@ -501,7 +623,7 @@ def _measured(
 
 
 def _with_meter(
-    window: Window | None, meter: _Meter | None, timeline: _Timeline
+    window: Window | None, meter: _Meter | None, timeline: Usage
 ) -> Window | None:
     """``window`` with the meter reading taken in it, and the usage value
     of the whole limit that reading implies. After an early reset, until
@@ -563,8 +685,8 @@ def _line(points: list[tuple[float, float]]) -> tuple[float, float] | None:
 
 def _reading_points(
     readings: Sequence[MeterReading],
-    timeline: _Timeline,
-    own_timeline: _Timeline,
+    timeline: Usage,
+    own_timeline: Usage,
     now: datetime,
     plan_start: date | None,
     tz: tzinfo | None,
@@ -631,7 +753,7 @@ def meter_share(window: Window) -> float | None:
 
 def _week(
     ceilings: list[Ceiling],
-    timeline: _Timeline,
+    timeline: Usage,
     now: datetime,
     meter: _Meter | None = None,
     readings: Sequence[datetime] = (),
@@ -669,7 +791,7 @@ def _week(
 
 def _five_hours(
     ceilings: list[Ceiling],
-    timeline: _Timeline,
+    timeline: Usage,
     now: datetime,
     meter: _Meter | None = None,
     readings: Sequence[datetime] = (),
@@ -700,13 +822,9 @@ def _five_hours(
     if latest is not None and latest >= since:
         since = end = latest
     opened = None
-    for moment in timeline.times[bisect_left(timeline.times, since) :]:
-        if moment >= now:
-            break
-        if end is None or moment >= end:
-            opened = _floor(moment)
-            opened = max(opened, end) if end is not None else opened
-            end = opened + span
+    while (moment := timeline.first_call(end or since, now)) is not None:
+        opened = _floor(moment) if end is None else max(_floor(moment), end)
+        end = opened + span
     if opened is None or end is None or now >= end:
         return None
     return Window("five_hour", opened, end, timeline.value(opened, now), False, True)
