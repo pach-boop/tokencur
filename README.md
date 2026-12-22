@@ -6,12 +6,13 @@
 [![Python 3.11 | 3.12 | 3.13](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](https://github.com/pach-boop/tokencur/blob/main/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/pach-boop/tokencur/blob/main/LICENSE)
 
-**The CUR for your tokens** — an open-source pipeline that turns AI usage into
-[FOCUS](https://focus.finops.org)-conformant cost datasets, validated in CI by the
-FinOps Foundation's own validator. Today it reads the local logs of three coding
-agents — Claude Code, Codex CLI and Kimi Code — prices them against 330+ models, and
-adds unit economics, savings recommendations and a local ledger that keeps the history
-after the agents delete their logs.
+**The CUR for your tokens** — an open-source pipeline that turns AI usage into a
+[FOCUS](https://focus.finops.org) 1.5 Cost and Usage dataset, checked in CI by the
+FinOps Foundation's own validator, with
+[what it does not meet written down](https://github.com/pach-boop/tokencur/blob/main/docs/focus-conformance.md).
+Today it reads the local logs of three coding agents — Claude Code, Codex CLI and Kimi
+Code — prices them against 330+ models, and adds unit economics, savings recommendations
+and a local ledger that keeps the history after the agents delete their logs.
 
 > A FinOps tool that practices FinOps on itself: the first dataset is my own real AI spend.
 
@@ -19,10 +20,10 @@ after the agents delete their logs.
 
 - **AI cost management is the #1 skill gap in FinOps** (State of FinOps 2026: 98% of
   organizations now manage AI spend).
-- **FOCUS already supports tokens** — the spec has columns for token/credit-based billing,
-  with OpenAI usage as an official example. FOCUS 1.5, ratified in December 2026, adds AI
-  Model Billing: the model, the token direction and the cache interaction as FOCUS-defined
-  SKU price properties.
+- **FOCUS already covers tokens.** FOCUS 1.5, ratified in December 2026, adds AI Model
+  Billing: the model, the token direction and the cache interaction as FOCUS-defined SKU
+  price properties, with worked examples of a per-token API, cached tokens and a prepaid
+  commitment.
 - **Bills convert to FOCUS now; what bills miss does not.** Open tools turn a provider's cost API
   or a proxy's spend into FOCUS 1.2:
   [focus-exporter](https://pkg.go.dev/github.com/baselinehq/focus-exporter) for Anthropic,
@@ -32,8 +33,9 @@ after the agents delete their logs.
   which project, session or commit a call served.
 - **tokencur starts from the agents' own logs.** It prices each call at API list rates
   (showback, not billed cost), attributes it to its project, session and commit, reads the
-  plan's limits from the agent's own meter, and exports FOCUS, so billed charges from saved
-  reports can sit in the same table.
+  plan's limits from the agent's own meter, and exports FOCUS: what the usage is worth, the
+  plan's fee and the charges from saved reports in one table, each in
+  [the cost column FOCUS has for it](https://github.com/pach-boop/tokencur#what-each-cost-column-of-the-export-says).
 - The FinOps Foundation's [`focus_converters`](https://github.com/finopsfoundation/focus_converters)
   covers AWS, Azure, GCP, IBM and OCI, and no AI provider yet. tokencur aims to contribute
   an AI-provider converter upstream.
@@ -107,6 +109,7 @@ Requires Python 3.11+. No runtime dependencies.
 pip install tokencur
 tokencur report                # cost summary in your terminal
 tokencur export focus.csv      # FOCUS 1.5 dataset (checked on 1.4 rules)
+tokencur export focus.csv --plans subscriptions.json   # with your plan's fee as what was billed
 tokencur recommend             # avoided cost + what-if headroom
 tokencur export sept.csv --since 2026-09-01 --until 2026-10-01   # one billing period
 tokencur doctor                # read-only health check: log formats, ledger, pricing
@@ -122,10 +125,11 @@ tokencur budget                # what each budget has spent, its pace and its al
 `tokencur --help` lists every command, and `python -m tokencur` works the same.
 Under a negotiated contract, `--discounts discounts.json` (for example
 `{"discounts": {"Anthropic": 0.15}}`) keeps the public price in FOCUS `ListCost`
-and puts the contracted price in `ContractedCost`, `EffectiveCost` and
-`BilledCost`; the report adds a contracted total. The export stays in USD, the
-currency every provider bills in; `tokencur report --currency MXN --fx-rate
-18.37` also shows totals at a rate you give (nothing is fetched).
+and puts the contracted price in `ContractedCost`; the report adds a contracted
+total. The export stays in USD, the currency every provider bills in;
+`tokencur report --currency MXN --fx-rate 18.37` also shows totals at a rate you
+give (nothing is fetched). `tokencur export focus.csv --columns
+ServiceName,BilledCost,EffectiveCost` writes only the columns it names.
 Periods are UTC days with `--until` excluded, the way a billing period is cut.
 
 With no arguments it scans every known local source on your machine — **Claude Code**
@@ -238,9 +242,12 @@ billing history of pods and network volumes from RunPod's API v2 (the one step
 that goes online, when you run it), and `tokencur import runpod FILE...` keeps
 it in the ledger. Reports show it as a separate total, "BILLED (real money,
 from provider bills)", the FOCUS export gains Compute rows for pods and Storage
-rows for network volumes whose `BilledCost` is the billed amount, and the
-observatory shows it as actual money outside subscription leverage
+rows for network volumes, and the observatory shows it as actual money outside
+subscription leverage
 ([ADR 0009](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0009-billed-charges-next-to-showback.md)).
+RunPod takes its money from credits you bought before, so those rows have the
+amount in `EffectiveCost`, and 0 in `BilledCost`: the purchase of the credits is
+what was billed, and RunPod's export does not list it.
 v2 gives no GPU time, so its charges are stated over their day; captures saved
 from the retired REST API v1 still import, and the GPU time they measured is
 kept ([ADR 0020](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0020-runpod-billing-from-api-v2.md)).
@@ -251,11 +258,14 @@ which you save yourself with an admin key (tokencur never fetches them):
 beta `analytics/cost`, and `tokencur import openai-costs FILE` reads OpenAI's
 `organization/costs`. A file can hold one response, a list of pages, or either
 wrapped as `{"request_url", "response"}`. These become AI rows in the FOCUS
-export; the beta's list amount becomes `ListCost`, and a line with no request
-count is stated over its period in hours. One report covers the same money in
-one grouping (by model, by workspace, per day...), so an import that would add
-a second grouping on days already kept is refused rather than counting them
-twice ([ADR 0018](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0018-billed-ai-cost-from-saved-admin-reports.md)).
+export with the amount in `BilledCost`; the beta's list amount becomes
+`ListCost`, the workspace, project, user or API key a line names goes to its own
+column, and a line with no request count is stated over its period in hours. One
+report covers the same money in one grouping (by model, by workspace, per
+day...), so an import that would add a second grouping on days already kept is
+refused rather than counting them twice. So is a report split by team, which
+repeats the cost of a person who is in two
+([ADR 0018](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0018-billed-ai-cost-from-saved-admin-reports.md)).
 **These importers are built and tested from the shapes the providers
 document; no real export has been checked against them yet.** OpenAI's spec
 does not say what unit its amounts are in; tokencur reads them as dollars, as
@@ -575,7 +585,38 @@ first day it no longer applied, like a billing period; an upgrade is two plans:
 ```
 
 A flat `monthly_usd` fee per service still works and counts across the whole
-window.
+window. The FOCUS export needs the `from` day: it is when the plan is billed.
+
+### What each cost column of the export says
+
+FOCUS has four cost columns, and each answers a different question. `BilledCost`
+is what was invoiced. `EffectiveCost` is that same money, placed on the usage it
+paid for. `ListCost` is what something is worth at public prices, and
+`ContractedCost` at the prices you negotiated.
+
+| Kind of row | `BilledCost` | `EffectiveCost` | `ListCost` | `ContractedCost` |
+|---|---|---|---|---|
+| A call your declared plan covers | 0: nobody invoices a call | Its share of the plan's fee | Its tokens at API list prices | The same, less your `--discounts` |
+| A call no declared plan covers | 0 | 0: no charge is known, which is not the same as free | Its tokens at API list prices | The same, less your `--discounts` |
+| The plan's fee, a row for each billing month | The fee you declared | 0: the calls it paid for carry it | The fee | The fee |
+| The fee of a month that ended with no use | 0: the row above has it | The fee | The fee | The fee |
+| A RunPod pod or volume | 0: you were billed when you bought the credits | The credits it took | The same | The same |
+| A line of an Anthropic or OpenAI cost report | Its amount | Its amount | Its amount, or the list amount if the report gives one | Its amount |
+
+So each question has its sum:
+
+- **What was I billed?** Add up `BilledCost`. It has the plans you declared and the cost
+  reports you imported. The credits you bought from RunPod are not in it.
+- **What did my usage cost me?** Add up `EffectiveCost`.
+- **What is my agents' usage worth?** Add up `ListCost` where `BillingAccountType`
+  is `Showback`. Without that filter, a fee is counted next to the usage it paid for.
+
+The plans come from `~/.config/tokencur/subscriptions.json` or the file `--plans`
+names. Unlike `limits`, the export never takes them from the current directory: a
+file in someone else's repository must not put a fee in your bill. The reasons are in
+[ADR 0027](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0027-billed-cost-is-what-was-billed.md),
+and [docs/focus-conformance.md](https://github.com/pach-boop/tokencur/blob/main/docs/focus-conformance.md) says, rule by rule, what
+the export meets, who checks it, and what it does not meet.
 
 ## Observatory
 
@@ -642,7 +683,9 @@ a row it could not read. A person makes the change
   counts them once, in a scan and in the ledger, even after the original log is
   gone: a copy is recognized by its timestamp and raw usage, so two distinct
   calls identical to the millisecond would also count once (never observed).
-- Costs are list-price showback, not invoices. Subscription plans bill differently.
+- The value of an agent's usage is list-price showback, not an invoice. What was
+  billed is known only from the plans you declare and the reports you import, and
+  tokencur cannot tell a call paid by the plan from one paid by an API key.
 - CI results come from GitHub Actions only, one named workflow per capture, and
   a run's conclusion covers all its jobs: a failed run may have failed lint,
   not tests.
@@ -683,8 +726,10 @@ a row it could not read. A person makes the change
   passes the released 1.5 rules), so CI checks the export with the Foundation's
   `focus-validator` on the 1.4.0.1 rules of the 1.4 release, pinned by hash, with nothing
   tolerated
-  ([ADR 0021](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0021-focus-1-4-once-its-released-rules-run.md)),
-  and unit tests check the 1.5 additions.
+  ([ADR 0021](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0021-focus-1-4-once-its-released-rules-run.md)).
+  It does not evaluate 379 of those 730 rules, so the specification was read as well: unit
+  tests check what a program can, and twelve limitations say where the export falls short
+  ([docs/focus-conformance.md](https://github.com/pach-boop/tokencur/blob/main/docs/focus-conformance.md)).
   A weekly
   [focus-watch action](https://github.com/pach-boop/tokencur/blob/main/.github/workflows/focus-watch.yml)
   opens an issue if the Foundation re-publishes those rules or the export stops passing

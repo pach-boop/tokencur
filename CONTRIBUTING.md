@@ -63,6 +63,11 @@ pip install focus-validator==2.3.0 pyarrow==26.0.1
 python scripts/validate_focus.py
 ```
 
+The validator does not evaluate every rule: up to 0.17.1 `BilledCost` was
+wrong with this check green. [docs/focus-conformance.md](docs/focus-conformance.md)
+lists the rules it leaves out, with who checks each one. A change to a column
+of the export updates that page and `tests/test_focus_conformance.py` too.
+
 A weekly workflow, `focus-watch`, runs `scripts/focus_watch.py` with the
 newest validator. It opens an issue labelled `focus-watch` when the rule
 file that validator downloads for 1.4 is no longer the pinned one, or when

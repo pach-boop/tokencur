@@ -64,7 +64,7 @@ if focus.empty:
     st.stop()
 
 mode = _mode()
-total = focus["BilledCost"].sum()
+total = focus["ListCost"].sum()
 days = focus["ChargePeriodStart"].str[:10].nunique()
 
 k1, k2, k3, k4 = st.columns(4)
@@ -83,7 +83,7 @@ daily = view(
     """
     SELECT substr(ChargePeriodStart, 1, 10) AS day,
            ServiceName,
-           round(sum(BilledCost), 4) AS cost_usd
+           round(sum(ListCost), 4) AS cost_usd
     FROM FOCUS
     GROUP BY 1, 2
     ORDER BY 1
@@ -102,7 +102,7 @@ by_model = view(
     "Cost by model",
     """
     SELECT regexp_replace(SkuId, '/[^/]+$', '') AS model,
-           round(sum(BilledCost), 2) AS cost_usd,
+           round(sum(ListCost), 2) AS cost_usd,
            sum(ConsumedQuantity)::BIGINT AS tokens
     FROM FOCUS
     GROUP BY 1
@@ -121,7 +121,7 @@ by_bucket = view(
     "Where the money goes (token type)",
     """
     SELECT regexp_extract(SkuId, '[^/]+$') AS token_type,
-           round(sum(BilledCost), 2) AS cost_usd
+           round(sum(ListCost), 2) AS cost_usd
     FROM FOCUS
     GROUP BY 1
     ORDER BY 2 DESC
@@ -138,10 +138,10 @@ view(
     "Unit economics by model",
     """
     SELECT regexp_replace(SkuId, '/[^/]+$', '') AS model,
-           round(sum(BilledCost), 2) AS cost_usd,
-           round(sum(BilledCost) / count(DISTINCT substr(ChargePeriodStart, 1, 10)), 3)
+           round(sum(ListCost), 2) AS cost_usd,
+           round(sum(ListCost) / count(DISTINCT substr(ChargePeriodStart, 1, 10)), 3)
                AS usd_per_active_day,
-           round(1e6 * sum(BilledCost) / sum(ConsumedQuantity), 3)
+           round(1e6 * sum(ListCost) / sum(ConsumedQuantity), 3)
                AS usd_per_mtok_effective
     FROM FOCUS
     GROUP BY 1

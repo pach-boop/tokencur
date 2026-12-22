@@ -1,0 +1,113 @@
+{
+  "captured_at": "2026-11-12T12:00:00Z",
+  "request_url": "https://api.anthropic.com/v1/organizations/analytics/cost?starting_at=2026-11-10T00:00:00Z&ending_at=2026-11-11T00:00:00Z&time_bucket_width=1d&group_by[]=actor&group_by[]=api_key_id",
+  "response": {
+    "data": [
+      {
+        "starting_at": "2026-11-10T00:00:00Z",
+        "ending_at": "2026-11-11T00:00:00Z",
+        "group": {
+          "actor": {
+            "type": "user_actor",
+            "user_id": "user_fixture01",
+            "name": "Fixture Person",
+            "email_address": "person@example.com",
+            "deleted": false
+          },
+          "api_key_id": "apikey_fixture01",
+          "model": null
+        },
+        "cost": {
+          "amount": "1200.000000",
+          "list_amount": "1500.000000",
+          "currency": "USD",
+          "requests": 300
+        }
+      },
+      {
+        "starting_at": "2026-11-10T00:00:00Z",
+        "ending_at": "2026-11-11T00:00:00Z",
+        "group": {
+          "actor": {
+            "type": "service_account_actor",
+            "service_account_id": "svac_fixture01"
+          },
+          "api_key_id": null,
+          "model": null
+        },
+        "cost": {
+          "amount": "800.000000",
+          "list_amount": "800.000000",
+          "currency": "USD",
+          "requests": 200
+        }
+      },
+      {
+        "starting_at": "2026-11-10T00:00:00Z",
+        "ending_at": "2026-11-11T00:00:00Z",
+        "group": {
+          "actor": {
+            "type": "api_actor",
+            "api_key_id": "apikey_fixture02"
+          },
+          "api_key_id": "apikey_fixture02",
+          "model": null
+        },
+        "cost": {
+          "amount": "400.000000",
+          "list_amount": "400.000000",
+          "currency": "USD",
+          "requests": 100
+        }
+      },
+      {
+        "starting_at": "2026-11-10T00:00:00Z",
+        "ending_at": "2026-11-11T00:00:00Z",
+        "group": {
+          "actor": {
+            "type": "federated_actor",
+            "provider": {
+              "type": "aws",
+              "account_id": "000000000000",
+              "signed_principal": "arn:aws:iam::000000000000:role/fixture"
+            },
+            "subject": "arn:aws:iam::000000000000:role/fixture"
+          },
+          "api_key_id": null,
+          "model": null
+        },
+        "cost": {
+          "amount": "200.000000",
+          "list_amount": "200.000000",
+          "currency": "USD",
+          "requests": 50
+        }
+      },
+      {
+        "starting_at": "2026-11-10T00:00:00Z",
+        "ending_at": "2026-11-11T00:00:00Z",
+        "group": { "actor": null, "api_key_id": null, "model": null },
+        "cost": {
+          "amount": "100.000000",
+          "list_amount": "110.000000",
+          "currency": "USD",
+          "requests": 25
+        }
+      },
+      {
+        "starting_at": "2026-11-10T00:00:00Z",
+        "ending_at": "2026-11-11T00:00:00Z",
+        "group": { "actor": null, "api_key_id": null, "model": null },
+        "cost": {
+          "amount": "60.000000",
+          "list_amount": "60.000000",
+          "currency": "USD",
+          "requests": 15
+        }
+      }
+    ],
+    "data_refreshed_at": "2026-11-12T08:00:00Z",
+    "has_more": false,
+    "next_page": null
+  }
+}

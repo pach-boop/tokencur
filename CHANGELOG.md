@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-21
+
 ### Added
 
 - **A new model no longer goes blind** (ADR 0025). Until a model has a
@@ -46,9 +48,43 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 - **A Claude Code hook that tells the session itself.** `budget-alert`, in
   `contrib/claude-code`, adds each alert to what the agent reads before its
   next call, once, and shows it to you.
+- **The plan's fee in the FOCUS export** (ADR 0027). Each plan in
+  `~/.config/tokencur/subscriptions.json`, or in the file that `tokencur export
+  --plans` names, becomes a purchase row for each billing month, with the fee
+  in `BilledCost`. The usage it covers shares the fee out in `EffectiveCost`,
+  by its list value, and a month that ended with no usage has a row for the
+  fee nobody used. A plan with no `from` day gets no row, and the command says
+  which.
+- **`tokencur export --columns A,B,...`** writes only the columns it names, a
+  choice FOCUS says a dataset must allow.
+- **[docs/focus-conformance.md](docs/focus-conformance.md)** says, rule by rule,
+  what the export meets of FOCUS 1.5 and who checks it, with twelve
+  limitations. The validator does not evaluate 379 of the 730 rules it is
+  given, so it never saw the `BilledCost` below. The README and the package's
+  description no longer call the export "FOCUS-conformant".
 
 ### Changed
 
+- **Adding up `BilledCost` over agent usage now gives 0** (ADR 0027). It held
+  the value of the usage at list prices, and FOCUS keeps that column for what
+  was invoiced: on the maintainer's ledger it added up to $14,136.65, when
+  $360.00 of fees had been billed. For what the usage is worth, add up
+  `ListCost` where `BillingAccountType` is `Showback`. For what it cost, add up
+  `EffectiveCost`: it is 0 on usage that no declared plan covers, which means
+  that no charge is known, not that it was free. `report`, `limits`, the
+  dashboard and the observatory show the figures they showed before.
+- **RunPod's rows in the export have a `BilledCost` of 0** and the amount in
+  `EffectiveCost`, because it comes out of credits you bought before.
+- **Units and prices are those of the price lists**: `ConsumedUnit` is `Tokens`,
+  `PricingUnit` is `1000000 Tokens`, and the unit prices are per million. A
+  query that filters on `tokens` needs the new name.
+- **Other columns of the export that broke a rule.** A `SkuPriceId` of a RunPod
+  or cost-report row stands for one price. A RunPod charge with no GPU time
+  has a unit price, over its hours. `ResourceName` no longer repeats an id, nor
+  `ResourceId` a model. US-only calls have a `RegionId`, and Codex's input has
+  no `TokenCacheAction`. The workspace, project, user and API key a cost report
+  names are in `SubAccountId`, `PrincipalId` and `CredentialId`. `x_PricedAs`
+  names the model whose price stands in for one that has none.
 - **The report and the price card name the card's one proxy rate.** Kimi's
   coding alias has no published price and is valued at Kimi K2.6's; it counted
   like any other price.
@@ -66,6 +102,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   blamed the log format when the calls were there and only their price was not.
 - **`limits` names the calls it leaves out for want of a price over the last
   seven days too**, the span its pace is measured on.
+- **An API cost report split by who made the requests keeps all its lines**
+  (ADR 0018). Anthropic's `actor` and OpenAI's `user_id` and `api_key_id` were
+  not read, so the lines they tell apart had one id and the ledger kept the
+  last of them: $20 of a synthetic $30. Those ids are read now, not the names
+  and e-mail addresses next to them, and lines that no field tells apart are
+  added up. A report split by team is refused, because it counts a person in
+  two teams twice. No line imported before changes; to read such a report
+  again, first delete its old line from the ledger's `charges` table.
 
 ## [0.17.1] - 2026-12-21
 

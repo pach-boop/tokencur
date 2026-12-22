@@ -1,7 +1,7 @@
 [project]
 name = "tokencur"
 dynamic = ["version"]  # single source: tokencur.__version__
-description = "Convert multi-provider AI/LLM usage data into FOCUS-conformant cost datasets"
+description = "Turn AI/LLM usage from several providers into a FOCUS 1.5 cost dataset, checked by the FinOps Foundation's validator"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

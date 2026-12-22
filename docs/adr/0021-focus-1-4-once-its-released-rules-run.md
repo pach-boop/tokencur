@@ -106,3 +106,10 @@ So the branch is merged, as decided above:
   asks one question: is the released file the validator downloads for
   1.4 still the pinned one, and does main's export still pass it.
 
+## Update 2026-12-21
+
+The reason above for leaving out BillingPeriod and InvoiceDetail no longer
+holds: since [ADR 0027](0027-billed-cost-is-what-was-billed.md) the export
+has the fees of declared plans, which are invoiced. tokencur does not have
+those invoices to describe, so the two datasets are a declared limitation,
+in [docs/focus-conformance.md](../focus-conformance.md).

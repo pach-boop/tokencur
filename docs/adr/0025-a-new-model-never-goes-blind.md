@@ -120,3 +120,10 @@ and it is why an estimate never becomes a price.
   snapshot.
 - It depends on the page's wording. A redesign shows up as an issue about
   the parser, not as silence.
+
+## Update 2026-12-21
+
+The FOCUS export says it too now: `x_PricedAs` in `SkuPriceDetails` names
+the model whose price stands in
+([ADR 0027](0027-billed-cost-is-what-was-billed.md)). The observatory still
+does not.

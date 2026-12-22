@@ -13,8 +13,8 @@ Three documented response shapes read here (ADR 0018):
   discounts and before credits, ``list_amount`` at list price.
 - OpenAI ``GET /v1/organization/costs``: pages of daily buckets,
   ``{start_time, end_time, results: [...]}`` in Unix seconds, each result
-  ``{amount: {value, currency}, line_item, project_id}``. The spec does
-  not state the unit of ``value``; its example reads as dollars, and
+  ``{amount: {value, currency}, line_item, project_id, ...}``. The spec
+  does not state the unit of ``value``; its example reads as dollars, and
   dollars is what this reads.
 
 These shapes come from the providers' documentation, not from a real
@@ -34,9 +34,10 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import parse_qs, urlparse
 
 from tokencur.ingest.fields import obj, text, time_span
@@ -54,12 +55,25 @@ _LEGACY_DIMENSIONS = (
     "inference_geo",
     "workspace_id",
 )
-_OPENAI_DIMENSIONS = ("line_item", "project_id")
+_OPENAI_DIMENSIONS = (
+    "line_item",
+    "project_id",
+    "user_id",
+    "api_key_id",
+    "model_family",
+    "api_source",
+    "completion_window",
+)
+# What identifies each kind of ``actor`` in the beta report: a user, a
+# service account, an API key nobody is behind, or a cloud identity. The
+# name and the e-mail address that come with a user are not kept.
+_ACTOR_IDS = ("user_id", "service_account_id", "api_key_id", "subject")
 _OPENAI_RESULT = "organization.costs.result"
 # The sources this module ingests: AI model usage whose charges carry
 # their grouping (and so can clash).
 SOURCES = frozenset({"anthropic", "openai"})
 _WIDTHS = {"1d": "86400s", "1h": "3600s", "1m": "60s"}
+_Number = TypeVar("_Number", int, float)
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +140,26 @@ def grouping(charge: BilledCharge) -> str:
     return charge.record_id.split("|", 1)[0]
 
 
+def dimensions(charge: BilledCharge) -> str:
+    """Every field a charge's line was split by, as ``k=v;k=v``: the end of
+    its id, and what tells it apart from the other lines of its report."""
+    return charge.record_id.split("|", 3)[-1]
+
+
+def fields_of(charge: BilledCharge) -> dict[str, str]:
+    """Those fields by name. Made for the ids among them: a description
+    with a ``;`` of its own comes out cut there."""
+    pairs = (part.partition("=") for part in dimensions(charge).split(";"))
+    return {name: value for name, _, value in pairs if value}
+
+
+def repeats_cost(charge: BilledCharge) -> bool:
+    """Whether the charge comes from a report split by team. Such a report
+    puts the whole cost of a person in the rows of every team they are in,
+    so its rows add up to more than was billed."""
+    return "rbac_group_id" in grouping(charge)
+
+
 def conflicts(
     incoming: Iterable[BilledCharge], kept: Iterable[BilledCharge]
 ) -> list[Conflict]:
@@ -166,7 +200,9 @@ def _pages(path: Path) -> tuple[list[dict], str]:
         data, url = data["response"], text(data.get("request_url"))
     if isinstance(data, dict):
         return [data], url
-    return [page for page in _list(data) if isinstance(page, dict)], url
+    pages = _list(data)
+    # A page saved twice is one page: its lines would be added up.
+    return [page for i, page in enumerate(pages) if page not in pages[:i]], url
 
 
 def _list(value: object) -> list[dict]:
@@ -203,6 +239,8 @@ def _analytics_line(row: dict) -> _Line | None:
         return None
     group = obj(row.get("group"))
     dimensions = {k: v for k in sorted(group) if (v := _value(group[k]))}
+    if actor := _actor(group.get("actor")):
+        dimensions["actor"] = actor
     requests = cost.get("requests")
     return _Line(
         *span,
@@ -250,8 +288,36 @@ def _charges(
     prefix = f"{shape}:{'+'.join(groups) or 'total'}@{width}"
     provider = {"anthropic": "Anthropic", "openai": "OpenAI"}[source]
     service = {"anthropic": "Claude API", "openai": "OpenAI API"}[source]
-    for line in lines:
+    for line in _added_up(lines):
         yield _charge(source, prefix, provider, service, line)
+
+
+def _added_up(lines: list[_Line]) -> Iterable[_Line]:
+    """The lines, with those that are split by the same fields as one.
+
+    A charge's id is its fields, so of two such lines the ledger would keep
+    one and lose the other's money. They do come: the beta gives each
+    identity it cannot name a row of its own, all of them alike, and a field
+    a provider adds later is one this module does not read.
+    """
+    found: dict[tuple, _Line] = {}
+    for line in lines:
+        key = (line.start, line.end, *sorted(line.dimensions.items()))
+        if key in found:
+            first = found[key]
+            line = replace(
+                first,
+                amount=first.amount + line.amount,
+                list_amount=_sum(first.list_amount, line.list_amount),
+                requests=_sum(first.requests, line.requests),
+            )
+        found[key] = line
+    return found.values()
+
+
+def _sum(a: _Number | None, b: _Number | None) -> _Number | None:
+    """Both together, or None when either is not known."""
+    return None if a is None or b is None else a + b
 
 
 def _charge(
@@ -312,6 +378,12 @@ def _value(value: object) -> str:
     if isinstance(value, int | str):
         return str(value)
     return ""
+
+
+def _actor(value: object) -> str:
+    """The id of who a line's requests are attributed to, "" for nobody."""
+    actor = obj(value)
+    return next((i for key in _ACTOR_IDS if (i := _value(actor.get(key)))), "")
 
 
 def _unix(value: object) -> datetime | None:

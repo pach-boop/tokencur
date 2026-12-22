@@ -34,11 +34,17 @@ from tokencur import (
     sources,
 )
 from tokencur.export import export_csv
-from tokencur.focus import undated_count, unpriced_models
+from tokencur.fees import declared_fees, fee_rates, mark_unused
+from tokencur.focus import FOCUS_COLUMNS, undated_count, unpriced_models
 from tokencur.ingest import ai_cost, claude_code, github_ci, runpod
 from tokencur.pricing import ConfigError, load_discounts, provenance
 from tokencur.recommend import recommendations, render
-from tokencur.records import BilledCharge, UsageRecord, in_period
+from tokencur.records import (
+    BilledCharge,
+    SubscriptionFee,
+    UsageRecord,
+    in_period,
+)
 from tokencur.report import summarize
 from tokencur.sources import load_records
 from tokencur.terminal import home_relative
@@ -94,6 +100,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export.add_argument("output", type=Path, help="CSV file to write")
     export.add_argument("root", nargs="?", type=Path, help=root_help)
+    export.add_argument(
+        "--plans",
+        type=Path,
+        metavar="FILE",
+        help="subscriptions.json with your dated plans: each monthly fee becomes "
+        "a purchase row, shared out over the usage it covers (default: "
+        "~/.config/tokencur/subscriptions.json)",
+    )
+    export.add_argument(
+        "--columns",
+        type=_columns,
+        default=FOCUS_COLUMNS,
+        metavar="A,B,...",
+        help=f"write only these FOCUS columns (default: all {len(FOCUS_COLUMNS)})",
+    )
     export.set_defaults(handler=_export)
 
     recommend = commands.add_parser(
@@ -292,6 +313,16 @@ def _currency(text: str) -> str:
     return text
 
 
+def _columns(text: str) -> list[str]:
+    names = list(dict.fromkeys(name.strip() for name in text.split(",")))
+    unknown = [name for name in names if name not in FOCUS_COLUMNS]
+    if unknown:
+        raise argparse.ArgumentTypeError(
+            f"not a column of the export: {', '.join(map(repr, unknown))}"
+        )
+    return names
+
+
 def _positive(text: str) -> float:
     try:
         value = float(text)
@@ -316,6 +347,26 @@ def _charges(args: argparse.Namespace) -> list:
     )
 
 
+def _fees(args: argparse.Namespace) -> tuple[list[SubscriptionFee], list[str]]:
+    """The subscription fees the user declared, and why any is left out.
+
+    A subscriptions.json that happens to be in the current directory does
+    not count, unlike for the limits: tokencur's own repository has its
+    maintainer's, and those fees would pass for money billed to the user.
+    An explicit log root gets no fee, like billed charges, unless the
+    command names the plans file too.
+    """
+    path = args.plans or limits.user_plans_path()
+    if args.plans is None and (args.root is not None or not path.is_file()):
+        return [], []
+    if not path.is_file():
+        raise ConfigError(f"{path} does not exist")
+    try:
+        return declared_fees(observatory.load_subscriptions(path))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+
+
 def _discounts(args: argparse.Namespace) -> dict[str, float] | None:
     return load_discounts(args.discounts) if args.discounts else None
 
@@ -329,6 +380,12 @@ def _day(text: str) -> date:
 
 def _records(args: argparse.Namespace) -> list[UsageRecord] | None:
     """The command's records, or None after printing why there are none."""
+    history = _history(args)
+    return None if history is None else in_period(history, args.since, args.until)
+
+
+def _history(args: argparse.Namespace) -> list[UsageRecord] | None:
+    """Every record of the command's source, whatever its period."""
     root = getattr(args, "root", None)
     if root is not None:
         if not root.exists():
@@ -340,7 +397,7 @@ def _records(args: argparse.Namespace) -> list[UsageRecord] | None:
     if not records:
         _fail(_NOTHING)
         return None
-    return in_period(records, args.since, args.until)
+    return records
 
 
 def _period(args: argparse.Namespace) -> str | None:
@@ -381,14 +438,54 @@ def _report(args: argparse.Namespace) -> int:
 
 def _export(args: argparse.Namespace) -> int:
     discounts = _discounts(args)  # a bad file fails before any scan
-    records = _records(args)
-    if records is None:
+    fees, left_out = _fees(args)
+    history = _history(args)
+    if history is None:
         return 1
-    rows = export_csv(records, args.output, discounts, _charges(args))
+    records = in_period(history, args.since, args.until)
+    # A fee is shared over its whole cycle, whatever days are exported.
+    rates = fee_rates(fees, history)
+    billed = in_period(
+        mark_unused(fees, rates),
+        args.since,
+        args.until,
+        when=lambda fee: fee.start.isoformat(),
+    )
+    rows = export_csv(
+        records,
+        args.output,
+        discounts,
+        _charges(args),
+        billed,
+        rates,
+        args.columns,
+    )
     print(
         f"wrote {rows} FOCUS charge rows to {args.output} ({provenance()})",
         file=sys.stderr,
     )
+    if fees:
+        total = sum(fee.amount_usd for fee in billed)
+        print(
+            f"subscription fees: ${total:,.2f} in {len(billed)} billing cycles, "
+            f"declared in {home_relative((args.plans or limits.user_plans_path()).absolute())}",
+            file=sys.stderr,
+        )
+        unused = [fee.amount_usd for fee in billed if fee.unused]
+        if unused:
+            print(
+                f"unused: ${sum(unused):,.2f}, with no priced usage recorded in "
+                f"{len(unused)} of those cycles",
+                file=sys.stderr,
+            )
+    else:
+        print(
+            "no subscription fee declared (--plans FILE): usage rows have "
+            "BilledCost and EffectiveCost 0, their value is in ListCost",
+            file=sys.stderr,
+        )
+    for reason in left_out:
+        print(f"no fee row: {reason}", file=sys.stderr)
     skipped = unpriced_models(records)
     if skipped:
         pairs = ", ".join(f"{m} x{n}" for m, n in sorted(skipped.items()))
@@ -572,6 +669,12 @@ def _import(args: argparse.Namespace) -> int:
     charges = [charge for path in args.files for charge in read(path)]
     if not charges:
         _fail("no billed charges in those files")
+        return 1
+    if any(map(ai_cost.repeats_cost, charges)):
+        _fail(
+            "a cost report split by team (rbac_group_id) counts a person who is "
+            "in two teams twice: save it without that split"
+        )
         return 1
     clashes = ai_cost.conflicts(charges, ledger.read_charges())
     for clash in clashes:

@@ -42,3 +42,13 @@ null, because no invoice exists.
   `BilledCost` and an `InvoiceId`, side by side with showback rows.
 - Under a flat fee, right-sizing buys rate-limit headroom, not dollars;
   the recommend output says so.
+
+## Update 2026-12-21
+
+[ADR 0027](0027-billed-cost-is-what-was-billed.md) changes the FOCUS export
+decided above. With the list cost in all four columns, `BilledCost` said
+that the usage value had been billed. Now the export keeps the concepts
+apart as the rest of tokencur does: the outlay is the `BilledCost` of a
+purchase row, one for each declared plan and cycle; the usage value is
+`ListCost` and `ContractedCost`; and `EffectiveCost` is a call's share of
+the outlay.

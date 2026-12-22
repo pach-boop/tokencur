@@ -94,4 +94,4 @@ def test_export_writes_the_full_history(tmp_path, monkeypatch):
     with out.open(encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == 2  # one input-token charge row per message
-    assert sum(float(r["BilledCost"]) for r in rows) == 10.0
+    assert sum(float(r["ListCost"]) for r in rows) == 10.0

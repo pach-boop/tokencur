@@ -82,3 +82,34 @@ money twice.
   it does not cover.
 - Anthropic's credits and Priority Tier commitment fees are not in these
   reports, so they are not in tokencur either.
+
+## Update, 2026-12-21: every way a report can be split
+
+A line's identity is every field it is split by, so a field the reader
+does not know makes two lines one, and the ledger kept the last of them.
+Reading the references again showed that it happens:
+
+- Anthropic's beta names who made the requests in `actor`, an object, which
+  read as nothing. A report split by actor kept one line per day: $20 of a
+  synthetic $30. Its id is now a field like the others; the name and e-mail
+  address next to it are not kept. The beta also gives "distinct identities
+  the server cannot render" a row each, all of them alike.
+- OpenAI added `user_id`, `api_key_id`, `model_family`, `api_source` and
+  `completion_window` to what its report can be split by.
+
+Lines of one file that no field tells apart are now added up into one
+charge, so a field a provider adds later costs detail, not money.
+
+A report split by team (`rbac_group_id`) is refused. "A user in several
+groups contributes their full usage to each of those groups' rows", so its
+rows add up to more than was billed.
+
+OpenAI's report also states a quantity and its unit now, when it is split
+by line item. They are not read yet: those lines are still stated over
+their period.
+
+[ADR 0027](0027-billed-cost-is-what-was-billed.md) also puts the workspace
+or project, the user or service account and the API key of a line in
+`SubAccountId`, `PrincipalId` and `CredentialId`. No new field was needed:
+a line's record id already has everything it is split by. Its model or line
+item is no longer a `ResourceId`.

@@ -219,7 +219,7 @@ def snapshot(
         day = row["ChargePeriodStart"][:10]
         service = row["ServiceName"]
         model, _, bucket = row["SkuId"].rpartition("/")
-        cost = row["BilledCost"]
+        cost = row["ListCost"]  # the usage value
         tokens = row["ConsumedQuantity"]
 
         daily.setdefault(day, {})

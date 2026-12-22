@@ -4,8 +4,8 @@ An ingester turns one source's log lines into ``UsageRecord`` values;
 the ledger stores them; pricing, the FOCUS normalizer, reports and
 recommendations read them. The type lives here, not inside any one
 ingester, so no layer depends on how a particular agent logs. Billed
-charges, CI runs, plan limit hits and usage meter readings live here for
-the same reason.
+charges, subscription fees, CI runs, plan limit hits and usage meter
+readings live here for the same reason.
 """
 
 from __future__ import annotations
@@ -95,6 +95,21 @@ class BilledCharge:
     # The bill gave no usage: `quantity` is the period's length in hours,
     # which FOCUS needs on a usage row, not usage measured (ADR 0018).
     quantity_stated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SubscriptionFee:
+    """One billing cycle of a flat-fee plan, as the user declared it.
+
+    It is billed whole, whatever the agent did in the cycle, and it covers
+    every call the agent made in it (see ``tokencur.fees`` and ADR 0027).
+    """
+
+    source: str  # the usage it covers, as in UsageRecord.source
+    start: date  # first UTC day of the cycle
+    end: date  # first UTC day after it
+    amount_usd: float
+    unused: bool = False  # the cycle ended with no usage to carry the fee
 
 
 @dataclass(frozen=True, slots=True)

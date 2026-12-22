@@ -92,6 +92,33 @@ def test_export_writes_one_billing_period(tmp_path):
 
 
 @pytest.mark.usefixtures("logs")
+@pytest.mark.parametrize("asked", ["ServiceName, ListCost", "ListCost"])
+def test_export_writes_only_the_columns_asked_for(tmp_path, asked):
+    """FOCUS: a dataset "MUST be configurable to include only a user-defined
+    selection of columns"; each keeps the values of the full export."""
+    full, some = tmp_path / "full.csv", tmp_path / "some.csv"
+    names = [name.strip() for name in asked.split(",")]
+
+    assert cli.main(["export", str(full)]) == 0
+    assert cli.main(["export", str(some), "--columns", asked]) == 0
+
+    with full.open(encoding="utf-8") as fh:
+        expected = [[row[name] for name in names] for row in csv.DictReader(fh)]
+    with some.open(encoding="utf-8") as fh:
+        assert list(csv.reader(fh)) == [names, *expected]
+
+
+def test_export_refuses_a_column_it_does_not_have(tmp_path, capsys):
+    out = tmp_path / "out.csv"
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["export", str(out), "--columns", "BilledCost,Billed"])
+
+    assert exit_.value.code == 2
+    assert "not a column of the export: 'Billed'" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.usefixtures("logs")
 def test_an_empty_period_says_so(capsys):
     assert cli.main(["report", "--since", "2030-01-01"]) == 1
 
