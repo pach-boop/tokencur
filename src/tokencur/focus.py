@@ -32,6 +32,7 @@ from tokencur.pricing import (
     LONG_PROMPT,
     ModelRates,
     prompt_tier,
+    proxy_for,
     rates_for,
     rates_for_record,
 )
@@ -124,8 +125,8 @@ FOCUS_COLUMNS = [
     "Tags",
 ]
 
-# Columns for features no tokencur source has: cost allocation, zones and
-# regions, capacity reservations, commitment discounts and programs,
+# Columns for features no tokencur source has: cost allocation, zones,
+# capacity reservations, commitment discounts and programs,
 # contract commitments, tags, and the requester of a charge (1.5's
 # principal and credential: the logs name no user or API key, and an
 # identifier tokencur made up would reference nothing at the provider).
@@ -155,12 +156,16 @@ _NOT_APPLICABLE = dict.fromkeys(
         "ContractApplied",
         "CredentialId",
         "PrincipalId",
-        "RegionId",
-        "RegionName",
         "RequesterDetails",
         "Tags",
     )
 )
+
+# The one region a source names: Anthropic's US-only inference
+# (``inference_geo: "us"``). Global inference has no distinct region, and
+# RunPod's bills do not say which data center ran a pod.
+_NO_REGION: dict[str, str | None] = {"RegionId": None, "RegionName": None}
+_US_REGION: dict[str, str | None] = {"RegionId": "us", "RegionName": "US"}
 
 # Sources whose charges draw down credits bought beforehand. What was
 # billed is the purchase of those credits, which their bills leave out.
@@ -202,10 +207,10 @@ _BUCKETS = (
 # SKU price properties by SKU suffix, for SkuPriceDetails (ADR 0023).
 # FOCUS 1.5 defines TokenDirection and TokenCacheAction. Output tokens
 # are generated in a response, so they carry no TokenCacheAction; input
-# is the request tokens neither read from nor written to the cache (the
-# sources count those apart). The cache TTL has no FOCUS property, so it
-# stays custom, and x_TokenType stays beside the FOCUS pair because the
-# spec asks that existing properties not be removed.
+# is the request tokens neither read from nor written to the cache, where
+# writes are counted apart (see _uncached). The cache TTL has no FOCUS
+# property, so it stays custom, and x_TokenType stays beside the FOCUS
+# pair because the spec asks that existing properties not be removed.
 _PRICE_PROPERTIES = {
     "input": {"TokenDirection": "Input", "TokenCacheAction": "Uncached"},
     "output": {"TokenDirection": "Output"},
@@ -224,6 +229,10 @@ _CUSTOM_PRICE_PROPERTIES = {
 # What SkuPriceId adds for the higher price of a model priced by prompt
 # length: "prompt-over-100k".
 _LONG_PROMPT_ID = f"prompt-over-{LONG_PROMPT_TOKENS // 1000}k"
+
+# Sources whose logs count the tokens written to the cache apart from the
+# other input. Codex's do not.
+_COUNTS_CACHE_WRITES = frozenset({"claude-code", "kimi-code"})
 
 
 # Model developers by model name, for SkuPriceDetails' ModelDeveloper:
@@ -336,6 +345,7 @@ def fee_rows(fees: Iterable[SubscriptionFee]) -> Iterator[dict]:
             "PricingUnit": "Subscriptions",
             "ProviderName": provider,
             "PublisherName": provider,
+            **_NO_REGION,
             "ResourceId": None,
             "ResourceName": None,
             "ResourceType": None,
@@ -367,44 +377,58 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
     that price times the quantity: FOCUS checks that product exactly, and
     dividing then multiplying back can be off the amount by a rounding
     unit. ListCost is built the same way from the list amount when the
-    bill states one (Anthropic's cost report), else from the amount. A
-    charge with nothing billed to divide by has no unit price, an
-    explicit null.
+    bill states one (Anthropic's cost report), else from the amount. That
+    price belongs to one pod, volume or report line, so its SkuPriceId
+    names it: FOCUS allows a SKU price one unit price at a time.
 
     RunPod's pods are Compute rows and its network volumes Storage rows
-    (ADR 0020); Anthropic's and OpenAI's are AI and Machine Learning
-    rows, one SKU per model or line item (ADR 0018).
+    (ADR 0020), each a resource with its provider's id. Anthropic's and
+    OpenAI's are AI and Machine Learning rows, one SKU per model or line
+    item (ADR 0018), and no resource: a model is what was used, not
+    something the account has.
     """
     for c in charges:
-        start = parse_timestamp(c.period_start)
-        if start is None:
+        start, end = parse_timestamp(c.period_start), parse_timestamp(c.period_end)
+        if start is None or end is None:
             continue
         period_start = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         unit = c.unit.lower()
         detail = f", {c.detail}" if c.detail else ""
-        unit_price = c.amount_usd / c.quantity if c.quantity else None
-        contracted = c.amount_usd if unit_price is None else unit_price * c.quantity
+        quantity = c.quantity
+        if not quantity:
+            # Money for no measured usage: stated over the period, because
+            # FOCUS wants a unit price on every usage row (ADR 0018).
+            quantity = (end - start).total_seconds() / 3600
+            detail += ", no usage in the bill: stated over the period"
+        unit_price = c.amount_usd / quantity
         # A bill that states its list price (ADR 0018) sets ListCost apart.
-        listed = c.amount_usd if c.list_usd is None else c.list_usd
-        list_price = listed / c.quantity if c.quantity else None
-        list_cost = listed if list_price is None else list_price * c.quantity
+        list_price = (c.amount_usd if c.list_usd is None else c.list_usd) / quantity
         prepaid = c.source in _PREPAID_SOURCES
         ai = c.source in ai_cost.SOURCES  # AI model usage, not compute
+        details, region = None, _NO_REGION
         if ai:
             sku = f"{c.source}/{c.resource_id}"
+            line = ai_cost.dimensions(c)
+            sku_price = f"{sku}/{unit}/{line}" if line else f"{sku}/{unit}"
             category, subcategory = "AI and Machine Learning", "Generative AI"
+            if c.resource_type == "AI model":
+                details = _to_json(_model_properties(c.resource_id))
+            if "inference_geo=us" in line.split(";"):
+                region = _US_REGION
         elif c.resource_type == "network volume":
             sku = f"{c.source}/network-volume/{unit}"
+            sku_price = f"{sku}/{c.resource_id}"
             category, subcategory = "Storage", "File Storage"
         else:
             sku = f"{c.source}/{unit}"
+            sku_price = f"{sku}/{c.resource_id}"
             category, subcategory = "Compute", "Containers"
         yield {
             **_NOT_APPLICABLE,
             "BilledCost": 0.0 if prepaid else c.amount_usd,
             "EffectiveCost": c.amount_usd,
-            "ContractedCost": contracted,
-            "ListCost": list_cost,
+            "ContractedCost": unit_price * quantity,
+            "ListCost": list_price * quantity,
             "BillingAccountId": f"tokencur-{c.source}",
             "BillingAccountName": f"{c.provider} account",
             "BillingAccountType": "Prepaid credits" if prepaid else "API organization",
@@ -413,11 +437,11 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
             "BillingPeriodEnd": _fmt(_next_month(period_start)),
             "ChargeCategory": "Usage",
             "ChargeClass": None,
-            "ChargeDescription": f"{c.service} {c.resource_id}: {c.quantity:.2f} {unit}{detail}",
+            "ChargeDescription": f"{c.service} {c.resource_id}: {quantity:.2f} {unit}{detail}",
             "ChargeFrequency": "Usage-Based",
             "ChargePeriodStart": c.period_start,
             "ChargePeriodEnd": c.period_end,
-            "ConsumedQuantity": float(c.quantity),
+            "ConsumedQuantity": float(quantity),
             "ConsumedUnit": c.unit,
             "ContractedUnitPrice": unit_price,
             "HostProviderName": c.provider,
@@ -434,21 +458,22 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
             "PricingCurrencyContractedUnitPrice": unit_price,
             "PricingCurrencyEffectiveCost": c.amount_usd,
             "PricingCurrencyListUnitPrice": list_price,
-            "PricingQuantity": float(c.quantity),
+            "PricingQuantity": float(quantity),
             "PricingUnit": c.unit,
             "ProviderName": c.provider,
             "PublisherName": c.provider,
-            "ResourceId": c.resource_id,
-            "ResourceName": c.resource_id,
-            "ResourceType": c.resource_type,
+            **region,
+            "ResourceId": None if ai else c.resource_id,
+            "ResourceName": None,  # the bills give ids, not display names
+            "ResourceType": None if ai else c.resource_type,
             "ServiceCategory": category,
             "ServiceName": c.service,
             "ServiceProviderName": c.provider,
             "ServiceSubcategory": subcategory,
             "SkuId": sku,
             "SkuMeter": f"{c.resource_type} {_METER_BY_UNIT.get(c.unit, unit)}",
-            "SkuPriceDetails": None,
-            "SkuPriceId": f"{sku}/{unit}" if ai else sku,
+            "SkuPriceDetails": details,
+            "SkuPriceId": sku_price,
             "SubAccountId": None,
             "SubAccountName": None,
             "SubAccountType": None,
@@ -481,6 +506,7 @@ def _record_rows(
     )
     provider = provider_for(record.source)
     service = _SERVICE_BY_SOURCE.get(record.source, record.source)
+    uncached = _uncached(record, rates)
     # Columns that are the same for every bucket of this record, built
     # once: an export writes up to five rows per record.
     shared = {
@@ -515,9 +541,11 @@ def _record_rows(
         "PricingUnit": "1000000 Tokens",
         "ProviderName": provider,
         "PublisherName": provider,
+        **(_US_REGION if "us" in record.price_modifiers.split("+") else _NO_REGION),
+        # A session has an id the agent generated and no display name.
         "ResourceId": record.session_id or None,
-        "ResourceName": record.session_id or None,
-        "ResourceType": "AI agent session",
+        "ResourceName": None,
+        "ResourceType": "AI agent session" if record.session_id else None,
         "ServiceCategory": "AI and Machine Learning",
         "ServiceName": service,
         "ServiceProviderName": provider,
@@ -572,37 +600,61 @@ def _record_rows(
             "SkuId": sku,
             "SkuMeter": label,
             "SkuPriceDetails": _price_details(
-                record.model, sku_suffix, record.price_modifiers, tier
+                record.model, sku_suffix, record.price_modifiers, tier, uncached
             ),
             "SkuPriceId": "/".join([sku, *price_point]),
         }
 
 
+def _uncached(record: UsageRecord, rates: ModelRates) -> bool:
+    """Whether the record's input tokens are known to have missed the cache.
+
+    That takes a provider that meters cache writes apart and a log that
+    counts them apart. Otherwise one input meter holds the tokens that were
+    written to the cache and those that were not, and FOCUS wants no
+    TokenCacheAction there: "Uncached" would misdescribe some of them.
+    """
+    return rates.cache_write_5m > 0 and record.source in _COUNTS_CACHE_WRITES
+
+
 @cache
 def _price_details(
-    model: str, sku_suffix: str, price_modifiers: str, tier: str = ""
+    model: str, sku_suffix: str, price_modifiers: str, tier: str, uncached: bool
 ) -> str:
     """SkuPriceDetails of a token SKU price, a JSON object: which model,
     what kind of tokens, and the request options and prompt length that
     set the price, if any.
 
-    ModelId is the model as the log names it. ModelFamily and
-    ModelVersion are left out: no log states them, and parsing them out
-    of a model id would be a guess (ADR 0023). FOCUS 1.5 defines no
-    property for a price by prompt length, so x_PromptLength is custom.
-    It is text because a number there would have to be per priced token.
+    FOCUS 1.5 defines no property for a price by prompt length, so
+    x_PromptLength is custom. It is text because a number there would have
+    to be per priced token. x_PricedAs names the model whose list price
+    stands in for one that has none of its own (ADR 0002).
     """
-    properties: dict[str, str] = {}
-    developer = model_developer(model)
-    if developer:
-        properties["ModelDeveloper"] = developer
-    properties["ModelId"] = model
-    properties.update(_PRICE_PROPERTIES[sku_suffix])
+    properties = _model_properties(model) | _PRICE_PROPERTIES[sku_suffix]
+    if sku_suffix == "input" and not uncached:
+        del properties["TokenCacheAction"]
     properties.update(_CUSTOM_PRICE_PROPERTIES[sku_suffix])
     if price_modifiers:
         properties["x_RequestOptions"] = price_modifiers
     if tier:
         properties["x_PromptLength"] = tier
+    if proxy := proxy_for(model):
+        properties["x_PricedAs"] = proxy
+    return _to_json(properties)
+
+
+def _model_properties(model: str) -> dict[str, str]:
+    """The FOCUS-defined SKU price properties that name a model.
+
+    ModelId is the model as the source names it. ModelFamily and
+    ModelVersion are left out: no source states them, and parsing them out
+    of a model id would be a guess (ADR 0023).
+    """
+    developer = model_developer(model)
+    return ({"ModelDeveloper": developer} if developer else {}) | {"ModelId": model}
+
+
+def _to_json(properties: dict[str, str]) -> str:
     return json.dumps(properties, separators=(",", ":"))
 
 

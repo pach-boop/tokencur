@@ -4,8 +4,9 @@ Exports one FOCUS 1.5 CSV holding these datasets and runs
 ``focus-validator`` against the 1.4 rules (see below):
 
 - hand-built records for edge dates (a December charge, whose billing
-  period ends in the next year) and for a model priced by prompt length,
-  one call on each side of the threshold, and
+  period ends in the next year), for a model priced by prompt length, one
+  call on each side of the threshold, and for a US-only call with no
+  session, and
 - the golden fixture logs parsed by the real Claude Code, Codex and Kimi
   ingesters: synthetic real-shaped logs (``tests/fixtures/logs``) and
   real logs redacted to usage metadata (``tests/fixtures/logs-real``),
@@ -34,7 +35,10 @@ validator is told which features tokencur's data has (applicability
 criteria); rules for features it lacks are skipped, as the spec makes
 them conditional.
 
-Passes when every rule passes: nothing is tolerated.
+Passes when every rule passes: nothing is tolerated. A rule the
+validator cannot decide from the data alone is skipped, not failed:
+``tests/test_focus_conformance.py`` checks the ones tokencur's rows could
+break, on the same sample (ADR 0027).
 
 The weekly FOCUS watch (``scripts/focus_watch.py``) runs this gate on
 other rule files: ``--rules`` takes a local ``model-<version>.json`` in
@@ -150,6 +154,15 @@ def _synthetic_records() -> list[UsageRecord]:
             for cached in (9_000, 150_000)
             for modifiers in ("", "batch")
         ),
+        UsageRecord(
+            timestamp="2026-08-31T23:30:00.000Z",
+            workspace="",
+            session_id="",
+            model="claude-opus-5-5",
+            source="claude-code",
+            price_modifiers="fast+us",
+            **base,
+        ),
     ]
 
 
@@ -163,6 +176,32 @@ def _fixture_records() -> list[UsageRecord]:
             *kimi_code.iter_usage_records(logs / "kimi-code"),
         )
     ]
+
+
+def write_sample(path: Path) -> int:
+    """Write the CSV the rules run on, with every kind of row tokencur
+    exports (see the module docstring), and return how many it has."""
+    records = _synthetic_records() + _fixture_records()
+    billing = FIXTURES / "billing"
+    charges = [
+        *runpod.iter_charges(billing / "runpod-billing-pods.json"),
+        *runpod.iter_charges(billing / "runpod-billing-pods-v2.json"),
+        *runpod.iter_charges(billing / "runpod-billing-network-volumes.json"),
+        *ai_cost.iter_anthropic(billing / "anthropic-cost-report.json"),
+        *ai_cost.iter_anthropic(billing / "anthropic-analytics-cost.json"),
+        *ai_cost.iter_openai(billing / "openai-organization-costs.json"),
+    ]
+    # One per id, as the ledger keeps them: API v1 and v2 share a pod's day.
+    charges = list({(c.source, c.record_id): c for c in charges}.values())
+    fees, _ = declared_fees(PLANS, today=date(2026, 12, 31))
+    rows = export_csv(
+        records, path, charges=charges, fees=fees, fee_rates=fee_rates(fees, records)
+    )
+    discounted = path.with_name("discounted.csv")
+    rows += export_csv(_synthetic_records(), discounted, DISCOUNTS)
+    with path.open("a", encoding="utf-8", newline="") as out:
+        out.writelines(discounted.read_text(encoding="utf-8").splitlines(True)[1:])
+    return rows
 
 
 def _fetch_rules(directory: Path) -> Path:
@@ -206,28 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rule_file = _fetch_rules(rules)
         data_file = Path(tmp) / "focus_sample.csv"
-        records = _synthetic_records() + _fixture_records()
-        billing = FIXTURES / "billing"
-        charges = [
-            *runpod.iter_charges(billing / "runpod-billing-pods.json"),
-            *runpod.iter_charges(billing / "runpod-billing-pods-v2.json"),
-            *runpod.iter_charges(billing / "runpod-billing-network-volumes.json"),
-            *ai_cost.iter_anthropic(billing / "anthropic-cost-report.json"),
-            *ai_cost.iter_anthropic(billing / "anthropic-analytics-cost.json"),
-            *ai_cost.iter_openai(billing / "openai-organization-costs.json"),
-        ]
-        fees, _ = declared_fees(PLANS, today=date(2026, 12, 31))
-        rows = export_csv(
-            records,
-            data_file,
-            charges=charges,
-            fees=fees,
-            fee_rates=fee_rates(fees, records),
-        )
-        discounted = Path(tmp) / "discounted.csv"
-        rows += export_csv(_synthetic_records(), discounted, DISCOUNTS)
-        with data_file.open("a", encoding="utf-8", newline="") as out:
-            out.writelines(discounted.read_text(encoding="utf-8").splitlines(True)[1:])
+        rows = write_sample(data_file)
         print(
             f"exported {rows} FOCUS rows: hand-built, fixture logs (synthetic and "
             "real), billed charges (RunPod, Anthropic, OpenAI), subscription "

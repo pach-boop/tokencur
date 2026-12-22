@@ -336,6 +336,17 @@ def test_a_model_with_one_price_says_nothing_of_prompt_length():
         assert "x_PromptLength" not in json.loads(row["SkuPriceDetails"])
 
 
+def test_a_price_that_stands_in_for_another_says_so():
+    """Kimi Code's model has no published price: its rows are valued at
+    Kimi K2.6's, and each one names it."""
+    alias = _record(source="kimi-code", model="kimi-k2.7-code-highspeed")
+
+    for row in to_focus_rows([alias]):
+        assert json.loads(row["SkuPriceDetails"])["x_PricedAs"] == "kimi-k2.6"
+    for row in to_focus_rows([_record()]):
+        assert "x_PricedAs" not in json.loads(row["SkuPriceDetails"])
+
+
 def test_a_negotiated_discount_lowers_contracted_cost_not_list_cost():
     """FOCUS keeps the public price in ListCost; a contract's discount shows
     in ContractedCost."""

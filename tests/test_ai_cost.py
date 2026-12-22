@@ -111,7 +111,32 @@ def test_ai_charges_are_focus_ai_rows_with_their_list_price():
         assert big[cost] == big[price] * big["PricingQuantity"]
     assert (big["ConsumedQuantity"], big["ConsumedUnit"]) == (1200.0, "Requests")
     assert big["SkuId"] == "anthropic/claude-sonnet-4-5"
-    assert big["SkuPriceId"] == "anthropic/claude-sonnet-4-5/requests"
+    # The price is this line's own, so its id says which line.
+    assert big["SkuPriceId"] == (
+        "anthropic/claude-sonnet-4-5/requests"
+        "/model=claude-sonnet-4-5;workspace_id=wrkspc_fixture01"
+    )
+    assert json.loads(big["SkuPriceDetails"]) == {
+        "ModelDeveloper": "Anthropic",
+        "ModelId": "claude-sonnet-4-5",
+    }
+    # A model is what was used, not a resource of the account.
+    assert big["ResourceId"] is big["ResourceName"] is big["ResourceType"] is None
+
+
+def test_a_us_only_line_names_its_region(tmp_path):
+    report = json.loads(LEGACY.read_text(encoding="utf-8"))
+    first, second = report["response"][0]["data"][0]["results"][:2]
+    first["inference_geo"], second["inference_geo"] = "us", "global"
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+
+    rows = list(charge_rows(ai_cost.iter_anthropic(path)))
+
+    assert [(r["RegionId"], r["RegionName"]) for r in rows[:2]] == [
+        ("us", "US"),
+        (None, None),
+    ]
 
 
 def test_import_keeps_ai_cost_once(capsys):

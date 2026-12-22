@@ -115,6 +115,34 @@ def test_list_and_contracted_cost_are_the_unit_price_times_the_quantity():
         assert row[cost] == pytest.approx(0.07)
 
 
+def test_two_pods_at_two_prices_are_two_sku_prices():
+    """Each pod's hourly price is its own, and FOCUS allows a SkuPriceId one
+    ListUnitPrice at a time. The SKU is the same: pod hours."""
+    charge = next(runpod.iter_charges(EXPORT))
+    other = dataclasses.replace(charge, resource_id="pod-other", amount_usd=1.99)
+
+    first, second = charge_rows([charge, other])
+
+    assert first["ListUnitPrice"] != second["ListUnitPrice"]
+    assert first["SkuPriceId"] == "runpod/hours/pod-alpha"
+    assert second["SkuPriceId"] == "runpod/hours/pod-other"
+    assert first["SkuId"] == second["SkuId"] == "runpod/hours"
+
+
+def test_a_charge_with_no_usage_is_stated_over_its_period():
+    """A bill can take money for a pod with neither time nor disk. FOCUS
+    wants a unit price on every usage row, so the day is the quantity and
+    the description says so."""
+    charge = next(runpod.iter_charges(EXPORT))
+
+    (row,) = charge_rows([dataclasses.replace(charge, quantity=0.0)])
+
+    assert (row["PricingQuantity"], row["PricingUnit"]) == (24.0, "Hours")
+    assert row["ListUnitPrice"] == pytest.approx(0.42 / 24)
+    assert row["EffectiveCost"] == 0.42
+    assert "no usage in the bill" in row["ChargeDescription"]
+
+
 def _agent_call(root: Path) -> None:
     """One $5.00 Claude Code call on 2026-09-30."""
     log = root / "workspace" / "a.jsonl"

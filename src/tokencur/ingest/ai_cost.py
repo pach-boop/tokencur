@@ -126,6 +126,12 @@ def grouping(charge: BilledCharge) -> str:
     return charge.record_id.split("|", 1)[0]
 
 
+def dimensions(charge: BilledCharge) -> str:
+    """Every field a charge's line was split by, as ``k=v;k=v``: the end of
+    its id, and what tells it apart from the other lines of its report."""
+    return charge.record_id.split("|", 3)[-1]
+
+
 def conflicts(
     incoming: Iterable[BilledCharge], kept: Iterable[BilledCharge]
 ) -> list[Conflict]:

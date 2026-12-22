@@ -1,0 +1,254 @@
+"""The rules of FOCUS 1.5 that its validator does not run.
+
+CI runs the Foundation's validator on a sample export with every kind of
+row tokencur writes (``scripts/validate_focus.py``). It skips each rule it
+cannot decide from the data alone, 379 of 730, and a green run hid a wrong
+BilledCost (ADR 0027). These tests check, on that same sample, the skipped
+rules that tokencur's rows could break. A quoted rule is the text of the
+specification, tag v1.5; docs/focus-conformance.md lists them all.
+"""
+
+import csv
+import importlib.util
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+
+_SCRIPT = Path(__file__).parent.parent / "scripts/validate_focus.py"
+_spec = importlib.util.spec_from_file_location("validate_focus", _SCRIPT)
+gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gate)
+
+USAGE, FEES = "Showback", "Subscription"
+CREDITS, REPORTS = "Prepaid credits", "API organization"
+
+
+@pytest.fixture(scope="module")
+def rows(tmp_path_factory) -> list[dict[str, str]]:
+    """The sample as a reader of the CSV gets it: "" is null."""
+    path = tmp_path_factory.mktemp("sample") / "focus.csv"
+    written = gate.write_sample(path)
+    with path.open(encoding="utf-8", newline="") as fh:
+        sample = list(csv.DictReader(fh))
+    assert len(sample) == written
+    return sample
+
+
+def _of(rows, *kinds: str) -> list[dict[str, str]]:
+    chosen = [row for row in rows if row["BillingAccountType"] in kinds]
+    assert chosen, f"no {kinds} rows in the sample"
+    return chosen
+
+
+def test_the_sample_has_every_kind_of_row(rows):
+    assert {row["BillingAccountType"] for row in rows} == {
+        USAGE,
+        FEES,
+        CREDITS,
+        REPORTS,
+    }
+    shares = {float(row["EffectiveCost"]) > 0 for row in _of(rows, USAGE)}
+    assert shares == {True, False}  # usage a fee covers, and usage none does
+
+
+# --- the four costs ----------------------------------------------------------
+
+
+def test_billed_cost_is_only_what_was_invoiced(rows):
+    """BilledCost "MUST reflect amounts as invoiced by the
+    InvoiceIssuerName, not estimated or inferred values", and "MUST be 0
+    for charges that are fully covered by one or more covering charges"."""
+    for row in _of(rows, USAGE, CREDITS):
+        assert float(row["BilledCost"]) == 0
+    for row in _of(rows, FEES, REPORTS):
+        assert float(row["BilledCost"]) > 0
+
+
+def test_effective_cost_equals_billed_cost_where_nothing_covers_the_charge(rows):
+    """EffectiveCost "MUST equal BilledCost when ChargeCategory is "Usage"
+    and the charge is not covered by other eligible charges"."""
+    fees = _of(rows, FEES)
+    for row in _of(rows, USAGE):
+        covered = any(_covers(fee, row) for fee in fees)
+        assert covered or row["EffectiveCost"] == row["BilledCost"]
+    for row in _of(rows, REPORTS):
+        assert row["EffectiveCost"] == row["BilledCost"]
+
+
+def test_a_purchase_that_covers_usage_has_no_effective_cost(rows):
+    """EffectiveCost "MUST be 0 when ChargeCategory is "Purchase" and the
+    purchase is intended to cover related eligible charges"."""
+    purchases = [row for row in rows if row["ChargeCategory"] == "Purchase"]
+    assert purchases == _of(rows, FEES)
+    for row in purchases:
+        assert float(row["EffectiveCost"]) == 0
+
+
+def test_covered_usage_costs_what_was_billed_to_cover_it(rows):
+    """ "The sum of EffectiveCost across all related covering and covered
+    charges MUST equal the sum of BilledCost across the same set of
+    charges, within the charge period of the covering charges"."""
+    checked = 0
+    for fee in _of(rows, FEES):
+        covered = [
+            float(row["EffectiveCost"]) for row in _of(rows, USAGE) if _covers(fee, row)
+        ]
+        if any(covered):
+            assert sum(covered) == pytest.approx(float(fee["BilledCost"]))
+            checked += 1
+    assert checked >= 2
+
+
+def _covers(fee: dict[str, str], row: dict[str, str]) -> bool:
+    return (
+        row["ServiceName"] == fee["ServiceName"]
+        and fee["ChargePeriodStart"]
+        <= row["ChargePeriodStart"]
+        < fee["ChargePeriodEnd"]
+    )
+
+
+def test_the_pricing_currency_columns_repeat_the_billing_ones(rows):
+    """Prices are in the billing currency, US dollars, on every row."""
+    for row in rows:
+        assert row["PricingCurrency"] == row["BillingCurrency"] == "USD"
+        assert row["PricingCurrencyEffectiveCost"] == row["EffectiveCost"]
+        assert row["PricingCurrencyListUnitPrice"] == row["ListUnitPrice"]
+        assert row["PricingCurrencyContractedUnitPrice"] == row["ContractedUnitPrice"]
+
+
+# --- SKUs and their prices ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("column", "per"),
+    [
+        ("SkuId", ()),
+        ("PricingUnit", ()),
+        ("ChargeCategory", ()),
+        ("SkuPriceDetails", ()),
+        ("ListUnitPrice", ("ChargePeriodStart",)),
+    ],
+)
+def test_a_sku_price_id_stands_for_one_price(rows, column, per):
+    """SkuPriceId "MUST have one and only one" parent SkuId and
+    PricingUnit, and one ListUnitPrice for a given ChargePeriodStart."""
+    seen = defaultdict(set)
+    for row in rows:
+        key = (row["ServiceProviderName"], row["SkuPriceId"], *(row[c] for c in per))
+        seen[key].add(row[column])
+    assert {key: values for key, values in seen.items() if len(values) > 1} == {}
+
+
+def test_every_row_has_a_quantity_and_its_prices(rows):
+    """ListUnitPrice, ContractedUnitPrice and PricingQuantity "MUST NOT be
+    null when ChargeCategory is "Usage" or "Purchase""."""
+    for row in rows:
+        quantity = float(row["PricingQuantity"])
+        assert quantity > 0
+        assert float(row["ListUnitPrice"]) * quantity == float(row["ListCost"])
+        contracted = float(row["ContractedUnitPrice"]) * quantity
+        assert contracted == float(row["ContractedCost"])
+
+
+def test_only_usage_consumes(rows):
+    """ConsumedQuantity "MUST be null when ChargeCategory is not "Usage""."""
+    for row in rows:
+        consumed = {row["ConsumedQuantity"] == "", row["ConsumedUnit"] == ""}
+        assert consumed == {row["ChargeCategory"] != "Usage"}
+
+
+def test_token_properties_say_what_each_row_meters(rows):
+    """TokenDirection "MUST NOT" appear "when the SKU Price does not meter
+    tokens"; TokenCacheAction "MUST NOT" appear on response tokens, nor
+    where one meter holds the tokens written to the cache and the rest."""
+    actions = defaultdict(set)
+    for row in rows:
+        details = json.loads(row["SkuPriceDetails"] or "{}")
+        meters_tokens = row["PricingUnit"].endswith("Tokens")
+        assert ("TokenDirection" in details) == meters_tokens
+        if meters_tokens:
+            kind = (row["ServiceName"], details["x_TokenType"])
+            actions[kind].add(details.get("TokenCacheAction"))
+    assert actions["Claude Code", "input"] == {"Uncached"}
+    assert actions["Codex CLI", "input"] == {None}  # its logs do not split writes
+    for service in ("Claude Code", "Codex CLI", "Kimi Code"):
+        assert actions[service, "output"] == {None}
+        assert actions[service, "cache read"] == {"Read"}
+    assert actions["Claude Code", "cache write"] == {"Write"}
+
+
+def test_price_properties_are_the_ones_focus_defines_or_custom(rows):
+    """ "Property key MUST begin with the string "x_" unless it is a
+    FOCUS-defined property", and the values are plain, not nested."""
+    defined = {
+        "ModelDeveloper",
+        "ModelId",
+        "TokenCacheAction",
+        "TokenDirection",
+    }
+    for row in rows:
+        for key, value in json.loads(row["SkuPriceDetails"] or "{}").items():
+            assert key in defined or key.startswith("x_")
+            assert isinstance(value, str) and value
+
+
+# --- resources and regions ---------------------------------------------------
+
+
+def test_a_resource_has_a_type_and_no_made_up_name(rows):
+    """ResourceType "MUST be null when ResourceId is null", and
+    ResourceName "MUST NOT duplicate ResourceId when the resource is not
+    provisioned interactively or only has a system-generated ResourceId"."""
+    for row in rows:
+        assert (row["ResourceType"] == "") == (row["ResourceId"] == "")
+        assert row["ResourceName"] == ""  # no source gives a display name
+    assert {row["ResourceId"] for row in _of(rows, FEES, REPORTS)} == {""}
+    assert all(row["ResourceId"] for row in _of(rows, CREDITS))
+
+
+def test_the_region_a_source_states_is_exported(rows):
+    """RegionId "MUST NOT be null when a resource or service is operated in
+    or managed from a distinct region": US-only inference is."""
+    for row in rows:
+        us_only = '"x_RequestOptions":"fast+us"' in row["SkuPriceDetails"]
+        assert (row["RegionId"], row["RegionName"]) == (
+            ("us", "US") if us_only else ("", "")
+        )
+    assert any(row["RegionId"] for row in rows)
+
+
+# --- formats -----------------------------------------------------------------
+
+_UNIT = re.compile(r"(\d+ )?(Tokens|Hours|GB|Requests|Subscriptions)")
+_NUMBER = re.compile(r"-?\d+(\.\d+)?([eE]-?\d+)?")
+_NUMERIC = (
+    *("BilledCost", "EffectiveCost", "ListCost", "ContractedCost"),
+    *("ListUnitPrice", "ContractedUnitPrice", "PricingQuantity"),
+    *("ConsumedQuantity", "PricingCurrencyEffectiveCost"),
+    *("PricingCurrencyListUnitPrice", "PricingCurrencyContractedUnitPrice"),
+)
+
+
+def test_units_and_numbers_are_written_as_focus_asks(rows):
+    """Units are capitalized nouns with a whole number in front at most;
+    numbers have no sign but a minus, also in an exponent."""
+    for row in rows:
+        assert _UNIT.fullmatch(row["PricingUnit"])
+        assert row["ConsumedUnit"] == "" or _UNIT.fullmatch(row["ConsumedUnit"])
+        for column in _NUMERIC:
+            value = row[column]
+            assert _NUMBER.fullmatch(value) or (value == "" and "Consumed" in column)
+
+
+def test_a_charge_starts_inside_its_billing_period(rows):
+    for row in rows:
+        assert row["ChargePeriodStart"] < row["ChargePeriodEnd"]
+        assert (
+            row["BillingPeriodStart"]
+            <= row["ChargePeriodStart"]
+            < row["BillingPeriodEnd"]
+        )
