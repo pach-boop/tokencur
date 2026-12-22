@@ -77,6 +77,8 @@ def test_cache_reads_follow_each_models_published_multiplier():
     read = {
         m: rates_for(m).cache_read
         for m in (
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-fable-5-2",
             "claude-mythos-5-2",
@@ -89,7 +91,9 @@ def test_cache_reads_follow_each_models_published_multiplier():
 
     assert read == pytest.approx(
         {
-            "claude-opus-5-5": 0.20,  # 0.05x of $4
+            "claude-opus-5-6": 0.20,  # 0.05x of $4
+            "claude-sonnet-5-6": 0.10,  # 0.05x of $2
+            "claude-opus-5-5": 0.20,
             "claude-fable-5-2": 0.20,  # 0.025x of $8
             "claude-mythos-5-2": 0.20,
             "claude-fable-5-1": 0.25,  # 0.025x of $10

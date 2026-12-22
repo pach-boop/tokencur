@@ -159,6 +159,16 @@
   },
   "history": []
  },
+ "claude-opus-5-6": {
+  "current": {
+   "cache_read": 0.2,
+   "cache_write_1h": 8.0,
+   "cache_write_5m": 5.0,
+   "input": 4.0,
+   "output": 20.0
+  },
+  "history": []
+ },
  "claude-sonnet-4": {
   "current": {
    "cache_read": 0.3,
@@ -217,6 +227,16 @@
     "until": "2026-10-07"
    }
   ]
+ },
+ "claude-sonnet-5-6": {
+  "current": {
+   "cache_read": 0.1,
+   "cache_write_1h": 4.0,
+   "cache_write_5m": 2.5,
+   "input": 2.0,
+   "output": 10.0
+  },
+  "history": []
  },
  "kimi-k2.7-code-highspeed": {
   "current": {

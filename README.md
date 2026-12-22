@@ -9,7 +9,7 @@
 **The CUR for your tokens** — an open-source pipeline that turns AI usage into
 [FOCUS](https://focus.finops.org)-conformant cost datasets, validated in CI by the
 FinOps Foundation's own validator. Today it reads the local logs of three coding
-agents — Claude Code, Codex CLI and Kimi Code — prices them against 290+ models, and
+agents — Claude Code, Codex CLI and Kimi Code — prices them against 330+ models, and
 adds unit economics, savings recommendations and a local ledger that keeps the history
 after the agents delete their logs.
 
@@ -58,7 +58,7 @@ after the agents delete their logs.
    computed as *API-equivalent list cost*. Pricing has two layers: a curated, dated
    Anthropic rate card ([`pricing.py`](https://github.com/pach-boop/tokencur/blob/main/src/tokencur/pricing.py)) that always wins, and a
    vendored snapshot of the community-maintained
-   [LiteLLM price database](https://github.com/BerriAI/litellm) as fallback (290+ live
+   [LiteLLM price database](https://github.com/BerriAI/litellm) as fallback (330+ live
    models across Anthropic, OpenAI, Gemini, DeepSeek, Kimi/Moonshot, GLM/Z.ai and
    Ollama, refreshed daily by the [price-watch action](https://github.com/pach-boop/tokencur/blob/main/.github/workflows/price-watch.yml);
    models LiteLLM retires keep their last known rate, so historical usage stays priced).
@@ -560,9 +560,9 @@ last rate), then regenerates this page from that history.
   UTC day ([ADR 0008](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0008-point-in-time-list-rates.md)). Rate history
   starts with the snapshot on 2026-07-06, so earlier usage is valued at the first
   rate observed, and a move is dated by the day the price-watch bot saw it.
-  Curated Anthropic rates have no history yet because none has moved; a test
-  fails on any curated rate that changes without a dated history entry or a
-  declared correction
+  Curated Anthropic rates keep their history too (one has moved: Sonnet 5.5's
+  cache reads, on 2026-10-07); a test fails on any curated rate that changes
+  without a dated history entry or a declared correction
   ([ADR 0011](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0011-curated-rates-change-only-on-the-record.md)).
 - Older log formats don't break down cache writes by TTL; totals are attributed to the
   5-minute tier (slight underestimate), documented in the parser.

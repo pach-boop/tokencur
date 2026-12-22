@@ -5,6 +5,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-21
+
+### Fixed
+
+- **Claude Opus 5.6 and Sonnet 5.6 have a price.** The curated card now
+  mirrors Anthropic's pricing page of 2026-12-21: $4/$20 and $2/$10 per
+  million input/output tokens, with cache reads at 0.05x input, the same
+  rates as Opus 5.5 and Sonnet 5.5. Until now their calls surfaced as unpriced
+  usage and were left out of every total, because the community snapshot does
+  not list them yet either. No other rate on the page moved.
+- **Right-sizing covers them**: `tokencur recommend` compares Opus 5.6 with
+  Sonnet 5.6, Sonnet 5.6 with Haiku 4.5, and Fable 5.2 with Opus 5.6.
+- **README**: the limitations said no curated rate had moved yet; Sonnet 5.5's
+  cache reads did, on 2026-10-07. The model count is current.
+
 ## [0.17.0] - 2026-12-15
 
 ### Changed
