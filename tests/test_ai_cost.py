@@ -281,11 +281,9 @@ def test_conflicts_ignore_other_sources():
     assert ai_cost.conflicts(openai, anthropic) == []
 
 
-def test_schema_8_charges_gain_an_empty_list_price(tmp_path, capsys):
-    path = tmp_path / "ledger.sqlite3"
+def test_schema_8_charges_gain_an_empty_list_price(ledger_of_schema, tmp_path, capsys):
+    path = ledger_of_schema(8)
     with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute(ledger._V4_CHARGES)
-        conn.execute("PRAGMA user_version = 8")
         conn.execute(
             f"INSERT INTO charges VALUES ({', '.join('?' * 13)})",
             (

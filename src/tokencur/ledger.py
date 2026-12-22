@@ -23,8 +23,13 @@ from captures into tables of their own, never mixed with usage, and so
 are the plan limits that turned requests away (``limit_hits``) and the
 readings of an agent's own usage meter (``meter_readings``).
 
+So that a run costs what is new and not the whole history (ADR 0024), the
+ledger also keeps its calls added up by hour (``usage_hourly``), which
+``roll_up`` brings up to date wherever rows changed, and which log files
+it already took in (``scanned_files``, see ``tokencur.incremental``).
+
 The schema is versioned (``PRAGMA user_version``) and migrated in place,
-one step at a time, after a backup copy (see ``_migrate``). Rows a later
+one step at a time, after a backup copy (see ``_upgrade``). Rows a later
 version finds were not usage are moved to the ``superseded`` table with
 when and why, never deleted.
 """
@@ -37,13 +42,27 @@ import sys
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import asdict, fields, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tokencur.ingest.identity import COPYABLE_SOURCES, content_key, fingerprint
-from tokencur.records import BilledCharge, CIRun, LimitHit, MeterReading, UsageRecord
+from tokencur.records import (
+    LONG_PROMPT_TOKENS,
+    BilledCharge,
+    CIRun,
+    LimitHit,
+    MeterReading,
+    UsageRecord,
+    UsageSum,
+    parse_timestamp,
+)
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+
+#: How long a run waits, in seconds, for another that is writing the ledger.
+#: Hooks and watchers run tokencur at the same time as a person does, and
+#: the first run over years of logs writes for some seconds.
+BUSY_S = 60.0
 
 
 class LedgerError(RuntimeError):
@@ -204,15 +223,118 @@ _INSERT_READING = (
     "ON CONFLICT (source, kind, fetched_at) DO NOTHING"
 )
 
+# When each call happened, as numbers SQLite can index, compare and add up
+# by (schema 11, ADR 0024): a timestamp is kept as logged, which is text in
+# more than one format. Both are NULL for an undated call.
+_V11_CLOCK = (
+    "moment INTEGER",  # microseconds since 1970, UTC
+    "hour INTEGER",  # hours since 1970, UTC
+)
+
+# The calls added up by hour (schema 11), as ``UsageSum`` holds them. The
+# rows of ``usage`` are the record; this is what they come to, so a total
+# costs the hours it covers and not the calls. Triggers note the hours any
+# write to ``usage`` touches, whatever code or hand makes it, and
+# ``roll_up`` adds those up again: no write can leave the sums behind.
+_V11_HOURLY = """CREATE TABLE usage_hourly (
+    hour                  INTEGER,           -- NULL: undated calls
+    source                TEXT    NOT NULL,
+    model                 TEXT    NOT NULL,
+    price_modifiers       TEXT    NOT NULL,
+    long_prompt           INTEGER NOT NULL,  -- 1: over LONG_PROMPT_TOKENS
+    calls                 INTEGER NOT NULL,
+    input_tokens          INTEGER NOT NULL,
+    output_tokens         INTEGER NOT NULL,
+    cache_read_tokens     INTEGER NOT NULL,
+    cache_write_5m_tokens INTEGER NOT NULL,
+    cache_write_1h_tokens INTEGER NOT NULL
+)"""
+_V11_DIRTY_HOURS = """CREATE TABLE dirty_hours (
+    source TEXT NOT NULL,
+    hour   INTEGER,
+    UNIQUE (source, hour)
+)"""
+
+
+def _note_hour(row: str) -> str:
+    # IS, not a unique key, tells two NULL hours alike.
+    return (
+        f"INSERT INTO dirty_hours SELECT {row}.source, {row}.hour WHERE NOT EXISTS "
+        f"(SELECT 1 FROM dirty_hours WHERE source = {row}.source AND hour IS {row}.hour);"
+    )
+
+
+_V11_TRIGGERS = tuple(
+    f"CREATE TRIGGER usage_{event.lower()} AFTER {event} ON usage "
+    f"BEGIN {' '.join(_note_hour(row) for row in rows)} END"
+    for event, rows in (
+        ("INSERT", ("NEW",)),
+        ("UPDATE", ("OLD", "NEW")),
+        ("DELETE", ("OLD",)),
+    )
+)
+
+# The log files this ledger took in (schema 11), each as it was then, and
+# what ties it to other files when they are joined, as 64-bit hashes (see
+# ``tokencur.ingest.reader``). They are kept here and not in the scan cache
+# because a new ledger, or another one, has taken in none of them.
+_V11_SCANNED_FILES = """CREATE TABLE scanned_files (
+    id       INTEGER PRIMARY KEY,
+    source   TEXT    NOT NULL,
+    root     TEXT    NOT NULL,  -- the log directory it was found under
+    path     TEXT    NOT NULL,
+    size     INTEGER NOT NULL,  -- -1: take it in again
+    mtime_ns INTEGER NOT NULL,
+    reader   INTEGER NOT NULL,  -- the version of the code that took it in
+    stubs    TEXT    NOT NULL,  -- its rate_limit stubs, as JSON
+    UNIQUE (source, root, path)
+)"""
+_V11_FILE_LINKS = """CREATE TABLE file_links (
+    link INTEGER NOT NULL,
+    file INTEGER NOT NULL,
+    PRIMARY KEY (link, file)
+) WITHOUT ROWID"""
+
+# What ``content_key`` gives for a record id, in SQL: what follows its last
+# "@". An index on it finds the call a copy repeats (``_without_copies``).
+# Built-in functions only, so SQLite keeps it right whoever writes the row.
+_CONTENT_KEY = "replace(record_id, rtrim(record_id, replace(record_id, '@', '')), '')"
+_V11_COPYABLE = (
+    f"CREATE INDEX usage_copyable ON usage ({_CONTENT_KEY}) WHERE source = 'codex'"
+)
+
+_TOKENS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
+)
+_ONE_SUM = "hour, source, model, price_modifiers, long_prompt"
+_SUM_FIELDS = f"{_ONE_SUM}, calls, {', '.join(_TOKENS)}"
+_HOURLY = f"SELECT {_SUM_FIELDS} FROM usage_hourly"
+_PROMPT = " + ".join(f for f in _TOKENS if f != "output_tokens")
+# TOTAL and not SUM, which fails past 2**63 and would let one corrupted
+# count stop every command; TOTAL is exact up to 2**53 tokens an hour.
+_ADD_UP = (
+    f"SELECT hour, source, model, price_modifiers, {_PROMPT} > {LONG_PROMPT_TOKENS}, "
+    f"COUNT(*), {', '.join(f'CAST(TOTAL({f}) AS INTEGER)' for f in _TOKENS)} "
+    "FROM usage WHERE {} GROUP BY 1, 2, 3, 4, 5"
+)
+
 # A rescan refreshes a stored row from the latest parse, except that a
 # working directory, once known, is never forgotten by a parse that
-# cannot see it.
+# cannot see it. A row that would stay as it was is not written at all:
+# joining a few files again must not cost their hours too.
+_REFRESHED = (*(f for f in _FIELDS[2:] if f != "cwd"), "moment", "hour")
 _UPSERT = (
-    f"INSERT INTO usage ({', '.join(_FIELDS)}, first_seen) "
-    f"VALUES ({', '.join('?' * (len(_FIELDS) + 1))}) "
+    f"INSERT INTO usage ({', '.join(_FIELDS)}, moment, hour, first_seen) "
+    f"VALUES ({', '.join('?' * (len(_FIELDS) + 3))}) "
     "ON CONFLICT (source, record_id) DO UPDATE SET "
-    + ", ".join(f"{f} = excluded.{f}" for f in _FIELDS[2:] if f != "cwd")
-    + ", cwd = COALESCE(NULLIF(excluded.cwd, ''), cwd)"
+    + ", ".join(f"{f} = excluded.{f}" for f in _REFRESHED)
+    + ", cwd = COALESCE(NULLIF(excluded.cwd, ''), cwd) WHERE "
+    + " OR ".join(f"usage.{f} IS NOT excluded.{f}" for f in _REFRESHED)
+    + " OR excluded.cwd NOT IN ('', usage.cwd)"
 )
 
 
@@ -227,16 +349,40 @@ def default_path() -> Path:
 
 def record(records: Iterable[UsageRecord], path: Path | None = None) -> int:
     """Upsert ``records`` into the ledger; return how many were new."""
-    first_seen = _utc_now()
-    rows = [(*_key_fields(r), first_seen) for r in records]
-    if not rows:
+    records = list(records)
+    if not records:
         return 0  # nothing to keep: don't create an empty ledger
-    with closing(_connect(path or default_path())) as conn, conn:
-        rows = _without_copies(conn, rows)
-        before = conn.execute("SELECT COUNT(*) FROM usage").fetchone()[0]
-        conn.executemany(_UPSERT, rows)
-        after = conn.execute("SELECT COUNT(*) FROM usage").fetchone()[0]
-    return after - before
+    with closing(connect(path or default_path())) as conn, conn:
+        begin_writing(conn)
+        before = count(conn)
+        upsert(conn, records)
+        return count(conn) - before
+
+
+def begin_writing(conn: sqlite3.Connection) -> None:
+    """Start a transaction that writes many rows of ``usage``: no other run
+    writes until it ends."""
+    # Because of the triggers SQLite journals each row by itself, and once a
+    # row takes over 64 KB of journal, all the rest go through a file: nine
+    # writes to disk a row, which made a first run take twice as long.
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("BEGIN IMMEDIATE")
+
+
+def upsert(conn: sqlite3.Connection, records: Iterable[UsageRecord]) -> None:
+    """Write ``records`` in the transaction ``conn`` is in: new calls are
+    added, and calls on record are refreshed."""
+    first_seen = _utc_now()
+    rows = []
+    for r in records:
+        moment = _moment(r.timestamp)
+        rows.append((*_key_fields(r), moment, _hour(moment), first_seen))
+    conn.executemany(_UPSERT, _without_copies(conn, rows))
+
+
+def count(conn: sqlite3.Connection) -> int:
+    """How many calls the ledger holds."""
+    return conn.execute("SELECT COUNT(*) FROM usage").fetchone()[0]
 
 
 def read(path: Path | None = None) -> list[UsageRecord]:
@@ -244,12 +390,171 @@ def read(path: Path | None = None) -> list[UsageRecord]:
     target = path or default_path()
     if not target.exists():
         return []
-    with closing(_connect(target)) as conn:
+    with closing(connect(target)) as conn:
         cursor = conn.execute(
             f"SELECT {', '.join(_FIELDS)} FROM usage "
             "ORDER BY timestamp, source, record_id"
         )
-        return [UsageRecord(**dict(zip(_FIELDS, row, strict=True))) for row in cursor]
+        return [_usage_record(row) for row in cursor]
+
+
+def _usage_record(row: tuple) -> UsageRecord:
+    return UsageRecord(**dict(zip(_FIELDS, row, strict=True)))
+
+
+def read_hourly(path: Path | None = None) -> list[UsageSum]:
+    """Every call in the ledger added up by hour, oldest first: what
+    ``read`` gives, for totals that need no single call."""
+    target = path or default_path()
+    if not target.exists():
+        return []
+    with closing(connect(target)) as conn:
+        begin_reading(conn)
+        rows = conn.execute(f"{_HOURLY} ORDER BY {_ONE_SUM}")
+        return [_usage_sum(_hour_start(hour), row) for hour, *row in rows]
+
+
+def hours_between(
+    conn: sqlite3.Connection, source: str, start: datetime, end: datetime
+) -> list[UsageSum]:
+    """The calls of ``source`` from ``start`` to ``end``, both the start of
+    an hour, added up by hour, oldest first. They come from the rollup:
+    ``begin_reading`` goes before."""
+    rows = conn.execute(
+        f"{_HOURLY} WHERE hour >= ? AND hour < ? AND source = ? ORDER BY {_ONE_SUM}",
+        (_hour(moment_of(start)), _hour(moment_of(end)), source),
+    )
+    return [_usage_sum(_hour_start(hour), row) for hour, *row in rows]
+
+
+def sums_between(
+    conn: sqlite3.Connection, source: str, start: datetime, end: datetime
+) -> list[UsageSum]:
+    """The calls of ``source`` in ``[start, end)``, a part of one hour,
+    added up from the calls themselves."""
+    rows = conn.execute(_ADD_UP.format(_IN_THE_HOUR), _in_the_hour(source, start, end))
+    return [_usage_sum(start, row) for _, *row in rows]
+
+
+def calls_between(
+    conn: sqlite3.Connection, source: str, start: datetime, end: datetime
+) -> list[UsageRecord]:
+    """The calls of ``source`` in ``[start, end)``, one hour or a part of
+    it, oldest first."""
+    rows = conn.execute(
+        f"SELECT {', '.join(_FIELDS)} FROM usage WHERE {_IN_THE_HOUR} "
+        "ORDER BY moment, record_id",
+        _in_the_hour(source, start, end),
+    )
+    return [_usage_record(row) for row in rows]
+
+
+# The plus keeps SQLite from choosing the source, which is most of the
+# table, over the hour.
+_IN_THE_HOUR = "hour = ? AND +source = ? AND moment >= ? AND moment < ?"
+
+
+def _in_the_hour(source: str, start: datetime, end: datetime) -> tuple:
+    first = moment_of(start)
+    return _hour(first), source, first, moment_of(end)
+
+
+def _hour_start(hour: int | None) -> datetime | None:
+    return None if hour is None else _EPOCH + timedelta(hours=hour)
+
+
+def _usage_sum(start: datetime | None, group: Iterable) -> UsageSum:
+    source, model, price_modifiers, long_prompt, calls, *tokens = group
+    return UsageSum(
+        timestamp="" if start is None else start.isoformat(),
+        workspace="",
+        session_id="",
+        model=model,
+        source=source,
+        price_modifiers=price_modifiers,
+        calls=calls,
+        long_prompt=bool(long_prompt),
+        **dict(zip(_TOKENS, tokens, strict=True)),
+    )
+
+
+def roll_up(conn: sqlite3.Connection) -> None:
+    """Add up again the hours whose rows changed since the last time, in
+    the transaction ``conn`` is in."""
+    _add_up_dirty_hours(conn)
+    if not _adds_up(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO dirty_hours SELECT source, hour FROM usage "
+            "UNION SELECT source, hour FROM usage_hourly"
+        )
+        _add_up_dirty_hours(conn)
+
+
+def begin_reading(conn: sqlite3.Connection) -> None:
+    """Start a transaction that reads the ledger as it is now, whatever other
+    runs write meanwhile, with the hourly rollup up to date. A scan leaves it
+    so; what something else has written since is added up here."""
+    conn.execute("BEGIN")
+    while touched_sources(conn):
+        conn.rollback()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            distrust(conn, touched_sources(conn))
+            roll_up(conn)
+        conn.execute("BEGIN")
+
+
+def touched_sources(conn: sqlite3.Connection) -> set[str]:
+    """The sources whose rows something other than a scan wrote since the
+    last one: a script, a fix by hand, ``record``. A scan and a reader both
+    leave the rollup up to date, so hours that wait to be added up tell."""
+    waiting = "SELECT DISTINCT source FROM dirty_hours"
+    touched = {source for (source,) in conn.execute(waiting)}
+    if touched or _adds_up(conn):
+        return touched
+    kept = "SELECT source FROM usage UNION SELECT source FROM usage_hourly"
+    return {source for (source,) in conn.execute(kept)}
+
+
+def distrust(conn: sqlite3.Connection, sources: Iterable[str]) -> None:
+    """Deal with what something other than a scan wrote to ``sources``,
+    before a scan or ``roll_up`` writes: put each row in the hour of its
+    timestamp, which a correction by hand leaves behind, and have the next
+    scan take in again every log of theirs. A scan puts back what the logs
+    say, and that must not wait for a log to change."""
+    for (hour,) in _dirty_hours(conn):
+        # The triggers note the right hour as this puts a row there.
+        conn.execute(
+            "UPDATE usage SET moment = moment_of(timestamp), hour = hour_of(timestamp) "
+            "WHERE hour IS ? AND moment IS NOT moment_of(timestamp)",
+            (hour,),
+        )
+    conn.executemany(
+        "UPDATE scanned_files SET size = -1 WHERE source = ?",
+        [(source,) for source in sorted(sources)],
+    )
+
+
+def _adds_up(conn: sqlite3.Connection) -> bool:
+    """Whether the rollup holds as many calls as there are rows. With no
+    dirty hour left, a difference means rows were deleted around the
+    triggers: INSERT OR REPLACE deletes one without saying so."""
+    calls = conn.execute("SELECT TOTAL(calls) FROM usage_hourly").fetchone()[0]
+    return calls == count(conn)
+
+
+def _dirty_hours(conn: sqlite3.Connection) -> list[tuple[int | None]]:
+    return conn.execute("SELECT DISTINCT hour FROM dirty_hours").fetchall()
+
+
+def _add_up_dirty_hours(conn: sqlite3.Connection) -> None:
+    for (hour,) in _dirty_hours(conn):
+        conn.execute("DELETE FROM usage_hourly WHERE hour IS ?", (hour,))
+        conn.execute(
+            f"INSERT INTO usage_hourly ({_SUM_FIELDS}) " + _ADD_UP.format("hour IS ?"),
+            (hour,),
+        )
+    conn.execute("DELETE FROM dirty_hours")
 
 
 def record_charges(charges: Iterable[BilledCharge], path: Path | None = None) -> int:
@@ -258,7 +563,7 @@ def record_charges(charges: Iterable[BilledCharge], path: Path | None = None) ->
     rows = [(*(getattr(c, f) for f in _CHARGE_FIELDS), first_seen) for c in charges]
     if not rows:
         return 0  # nothing to keep: don't create an empty ledger
-    with closing(_connect(path or default_path())) as conn, conn:
+    with closing(connect(path or default_path())) as conn, conn:
         before = conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0]
         conn.executemany(_UPSERT_CHARGE, rows)
         after = conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0]
@@ -270,7 +575,7 @@ def read_charges(path: Path | None = None) -> list[BilledCharge]:
     target = path or default_path()
     if not target.exists():
         return []
-    with closing(_connect(target)) as conn:
+    with closing(connect(target)) as conn:
         cursor = conn.execute(
             f"SELECT {', '.join(_CHARGE_FIELDS)} FROM charges "
             "ORDER BY period_start, source, record_id"
@@ -286,7 +591,7 @@ def record_ci_runs(runs: Iterable[CIRun], path: Path | None = None) -> int:
     rows = [(*(getattr(r, f) for f in _CI_FIELDS), first_seen) for r in runs]
     if not rows:
         return 0  # nothing to keep: don't create an empty ledger
-    with closing(_connect(path or default_path())) as conn, conn:
+    with closing(connect(path or default_path())) as conn, conn:
         before = conn.execute("SELECT COUNT(*) FROM ci_runs").fetchone()[0]
         conn.executemany(_UPSERT_CI_RUN, rows)
         after = conn.execute("SELECT COUNT(*) FROM ci_runs").fetchone()[0]
@@ -298,7 +603,7 @@ def read_ci_runs(path: Path | None = None) -> list[CIRun]:
     target = path or default_path()
     if not target.exists():
         return []
-    with closing(_connect(target)) as conn:
+    with closing(connect(target)) as conn:
         cursor = conn.execute(
             f"SELECT {', '.join(_CI_FIELDS)} FROM ci_runs "
             "ORDER BY created_at, repo, run_id, attempt"
@@ -308,15 +613,23 @@ def read_ci_runs(path: Path | None = None) -> list[CIRun]:
 
 def record_limit_hits(hits: Iterable[LimitHit], path: Path | None = None) -> int:
     """Keep plan limit hits in the ledger; return how many were new."""
-    first_seen = _utc_now()
-    rows = [(*(getattr(h, f) for f in _LIMIT_FIELDS), first_seen) for h in hits]
-    if not rows:
+    hits = list(hits)
+    if not hits:
         return 0  # nothing to keep: don't create an empty ledger
-    with closing(_connect(path or default_path())) as conn, conn:
+    with closing(connect(path or default_path())) as conn, conn:
         before = conn.execute("SELECT COUNT(*) FROM limit_hits").fetchone()[0]
-        conn.executemany(_INSERT_LIMIT_HIT, rows)
+        keep_limit_hits(conn, hits)
         after = conn.execute("SELECT COUNT(*) FROM limit_hits").fetchone()[0]
     return after - before
+
+
+def keep_limit_hits(conn: sqlite3.Connection, hits: Iterable[LimitHit]) -> None:
+    """Add the hits not yet on record, in the transaction ``conn`` is in."""
+    first_seen = _utc_now()
+    conn.executemany(
+        _INSERT_LIMIT_HIT,
+        [(*(getattr(h, f) for f in _LIMIT_FIELDS), first_seen) for h in hits],
+    )
 
 
 def read_limit_hits(path: Path | None = None) -> list[LimitHit]:
@@ -324,7 +637,7 @@ def read_limit_hits(path: Path | None = None) -> list[LimitHit]:
     target = path or default_path()
     if not target.exists():
         return []
-    with closing(_connect(target)) as conn:
+    with closing(connect(target)) as conn:
         cursor = conn.execute(
             f"SELECT {', '.join(_LIMIT_FIELDS)} FROM limit_hits "
             "ORDER BY timestamp, source, record_id"
@@ -340,7 +653,7 @@ def record_meter_readings(
     rows = [(*(getattr(r, f) for f in _READING_FIELDS), first_seen) for r in readings]
     if not rows:
         return 0  # nothing to keep: don't create an empty ledger
-    with closing(_connect(path or default_path())) as conn, conn:
+    with closing(connect(path or default_path())) as conn, conn:
         before = conn.execute("SELECT COUNT(*) FROM meter_readings").fetchone()[0]
         conn.executemany(_INSERT_READING, rows)
         after = conn.execute("SELECT COUNT(*) FROM meter_readings").fetchone()[0]
@@ -352,7 +665,7 @@ def read_meter_readings(path: Path | None = None) -> list[MeterReading]:
     target = path or default_path()
     if not target.exists():
         return []
-    with closing(_connect(target)) as conn:
+    with closing(connect(target)) as conn:
         cursor = conn.execute(
             f"SELECT {', '.join(_READING_FIELDS)} FROM meter_readings "
             "ORDER BY fetched_at, source, kind"
@@ -369,23 +682,29 @@ def _without_copies(conn: sqlite3.Connection, rows: list[tuple]) -> list[tuple]:
     ``tokencur.ingest.codex``); this catches the case where the original
     log is gone and only the fork remains.
     """
-    marks = ", ".join("?" * len(COPYABLE_SOURCES))
-    owners = {
-        (source, content_key(record_id)): record_id
-        for source, record_id in conn.execute(
-            f"SELECT source, record_id FROM usage WHERE source IN ({marks})",
-            sorted(COPYABLE_SOURCES),
-        )
-    }
+    owners: dict[tuple[str, str], str] = {}
     kept = []
     for row in rows:
         source, record_id = row[0], row[1]
         if source in COPYABLE_SOURCES:
             key = (source, content_key(record_id))
-            if owners.setdefault(key, record_id) != record_id:
+            if key not in owners:
+                owners[key] = _on_record(conn, *key) or record_id
+            if owners[key] != record_id:
                 continue  # a copy of a call already on record
         kept.append(row)
     return kept
+
+
+def _on_record(conn: sqlite3.Connection, source: str, key: str) -> str | None:
+    """The id under which a call of a copyable source is on record."""
+    # The index is named because SQLite would rather read every id of the
+    # source, and so that a new copyable source without one fails its tests.
+    return conn.execute(
+        "SELECT MAX(record_id) FROM usage INDEXED BY usage_copyable "
+        f"WHERE source = '{source}' AND {_CONTENT_KEY} = ?",
+        (key,),
+    ).fetchone()[0]
 
 
 def _key_fields(r: UsageRecord) -> tuple:
@@ -425,61 +744,85 @@ def _content_id(r: UsageRecord) -> str:
     return fingerprint(fields)
 
 
-def _connect(path: Path) -> sqlite3.Connection:
+def connect(path: Path) -> sqlite3.Connection:
+    """The ledger at ``path``, first created or brought up to this schema."""
     created = not path.exists()
     if created:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    conn = sqlite3.connect(path)
-    if created:
-        os.chmod(path, 0o600)
+    conn = sqlite3.connect(path, timeout=BUSY_S)
+    try:
+        if created:
+            os.chmod(path, 0o600)
+        conn.create_function("moment_of", 1, _moment, deterministic=True)
+        conn.create_function(
+            "hour_of", 1, lambda logged: _hour(_moment(logged)), deterministic=True
+        )
+        if _schema(conn, path) < SCHEMA_VERSION:
+            _upgrade(conn, path)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _schema(conn: sqlite3.Connection, path: Path) -> int:
+    """The ledger's schema version (0: a new file); a LedgerError when this
+    tokencur cannot use it."""
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.DatabaseError as exc:
-        conn.close()
         raise LedgerError(
             f"{path} is not a readable tokencur ledger ({exc}). Restore a "
             f"backup kept next to it ({path.name}.schema-N.bak), or move it "
             "aside to start a new ledger; `tokencur doctor` shows the details."
         ) from exc
     if version > SCHEMA_VERSION:
-        conn.close()
         raise LedgerError(
             f"{path} uses ledger schema {version}; this tokencur reads up "
             f"to {SCHEMA_VERSION}. Upgrade tokencur to keep using it."
         )
-    if version == 0:
-        # A new ledger starts from schema 2 and takes the later steps
-        # silently: there is nothing to back up or announce.
-        with conn:
+    return version
+
+
+def _upgrade(conn: sqlite3.Connection, path: Path) -> None:
+    """Create a new ledger's tables, or bring an older ledger up to
+    ``SCHEMA_VERSION`` one step at a time.
+
+    An older file is first copied next to itself as ``<name>.schema-<N>.bak``
+    through SQLite's backup API, so an upgrade can always be undone, and
+    each step says on stderr what it changed. All of it is one transaction,
+    taken before looking at the version again: of two runs that find the
+    same old ledger, one upgrades it and the other waits and finds it done,
+    and a run cut short leaves it as it was.
+    """
+    changes: list[str] = []
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        version = _schema(conn, path)
+        if version == 0:
+            # A new ledger starts from schema 2 and takes the later steps
+            # silently: there is nothing to back up or announce.
             conn.execute(_V2_USAGE)
             conn.execute(_V2_SUPERSEDED)
-            conn.execute("PRAGMA user_version = 2")
-        for step in range(2, SCHEMA_VERSION):
-            _MIGRATIONS[step](conn)
-    elif version < SCHEMA_VERSION:
-        _migrate(conn, path, version)
-    return conn
-
-
-def _migrate(conn: sqlite3.Connection, path: Path, version: int) -> None:
-    """Bring an older ledger up to ``SCHEMA_VERSION``, one step at a time.
-
-    The file is first copied next to itself as ``<name>.schema-<N>.bak``
-    through SQLite's backup API, so an upgrade can always be undone. Each
-    step says on stderr what it changed.
-    """
-    backup = path.with_name(f"{path.name}.schema-{version}.bak")
-    with closing(sqlite3.connect(backup)) as copy:
-        conn.backup(copy)
-    os.chmod(backup, 0o600)
-    while version < SCHEMA_VERSION:
-        change = _MIGRATIONS[version](conn)
-        version += 1
-        print(
-            f"tokencur: ledger upgraded to schema {version}: {change} "
-            f"(previous version kept at {backup})",
-            file=sys.stderr,
+            for step in range(2, SCHEMA_VERSION):
+                _MIGRATIONS[step](conn)
+            return
+        if version < SCHEMA_VERSION:
+            backup = path.with_name(f"{path.name}.schema-{version}.bak")
+            # Read through a second connection: this one's lock would stop it.
+            with (
+                closing(sqlite3.connect(path, timeout=BUSY_S)) as stored,
+                closing(sqlite3.connect(backup)) as copy,
+            ):
+                stored.backup(copy)
+            os.chmod(backup, 0o600)
+        changes.extend(
+            f"tokencur: ledger upgraded to schema {step + 1}: "
+            f"{_MIGRATIONS[step](conn)} (previous version kept at {backup})"
+            for step in range(version, SCHEMA_VERSION)
         )
+    for change in changes:
+        print(change, file=sys.stderr)
 
 
 _CODEX_RESEND = "codex re-sent report: running total unchanged, call already counted"
@@ -514,16 +857,15 @@ def _v1_to_v2(conn: sqlite3.Connection) -> str:
         previous = key
     stamp = _utc_now()
     columns = ", ".join(_V1_FIELDS)
-    with conn:
-        conn.executemany(
-            f"INSERT OR REPLACE INTO superseded ({columns}, superseded_at, reason) "
-            f"SELECT {columns}, ?, ? FROM usage WHERE source = 'codex' AND record_id = ?",
-            [(stamp, _CODEX_RESEND, record_id) for (record_id,) in resent],
-        )
-        conn.executemany(
-            "DELETE FROM usage WHERE source = 'codex' AND record_id = ?", resent
-        )
-        conn.execute("PRAGMA user_version = 2")
+    conn.executemany(
+        f"INSERT OR REPLACE INTO superseded ({columns}, superseded_at, reason) "
+        f"SELECT {columns}, ?, ? FROM usage WHERE source = 'codex' AND record_id = ?",
+        [(stamp, _CODEX_RESEND, record_id) for (record_id,) in resent],
+    )
+    conn.executemany(
+        "DELETE FROM usage WHERE source = 'codex' AND record_id = ?", resent
+    )
+    conn.execute("PRAGMA user_version = 2")
     return f"retired {len(resent):,} re-sent Codex reports to the superseded table"
 
 
@@ -533,10 +875,9 @@ def _v2_to_v3(conn: sqlite3.Connection) -> str:
     ``tokencur.pricing.MODIFIER_FACTORS``). Existing rows read as standard
     calls, which is what every logged call was until now; a rescan
     refreshes rows whose logs are still on disk."""
-    with conn:
-        for table in ("usage", "superseded"):
-            _add_column(conn, table, "price_modifiers TEXT NOT NULL DEFAULT ''")
-        conn.execute("PRAGMA user_version = 3")
+    for table in ("usage", "superseded"):
+        _add_column(conn, table, "price_modifiers TEXT NOT NULL DEFAULT ''")
+    conn.execute("PRAGMA user_version = 3")
     return "added price_modifiers (fast mode, US-only, batch); stored rows read as standard"
 
 
@@ -550,9 +891,8 @@ def _add_column(conn: sqlite3.Connection, table: str, ddl: str) -> None:
 def _v3_to_v4(conn: sqlite3.Connection) -> str:
     """Schema 4: the ``charges`` table, for money providers actually billed
     (RunPod first), kept apart from usage valued at list price."""
-    with conn:
-        conn.execute(_V4_CHARGES)
-        conn.execute("PRAGMA user_version = 4")
+    conn.execute(_V4_CHARGES)
+    conn.execute("PRAGMA user_version = 4")
     return "added the charges table for billed costs"
 
 
@@ -560,10 +900,9 @@ def _v4_to_v5(conn: sqlite3.Connection) -> str:
     """Schema 5: ``cwd``, the directory each call ran in, which attributes
     usage to a repository (``tokencur outcomes``). Stored rows have none
     until a rescan of logs still on disk fills it in."""
-    with conn:
-        for table in ("usage", "superseded"):
-            _add_column(conn, table, "cwd TEXT NOT NULL DEFAULT ''")
-        conn.execute("PRAGMA user_version = 5")
+    for table in ("usage", "superseded"):
+        _add_column(conn, table, "cwd TEXT NOT NULL DEFAULT ''")
+    conn.execute("PRAGMA user_version = 5")
     return (
         "added cwd (the directory each call ran in, for cost per commit); "
         "rows whose logs are still on disk get it on the next scan"
@@ -573,27 +912,24 @@ def _v4_to_v5(conn: sqlite3.Connection) -> str:
 def _v5_to_v6(conn: sqlite3.Connection) -> str:
     """Schema 6: the ``ci_runs`` table, for the CI results a forge reports
     (``tokencur import github-ci``), kept apart from usage (ADR 0013)."""
-    with conn:
-        conn.execute(_V6_CI_RUNS)
-        conn.execute("PRAGMA user_version = 6")
+    conn.execute(_V6_CI_RUNS)
+    conn.execute("PRAGMA user_version = 6")
     return "added the ci_runs table for CI results (tokencur import github-ci)"
 
 
 def _v6_to_v7(conn: sqlite3.Connection) -> str:
     """Schema 7: the ``limit_hits`` table, for the subscription limits that
     turned requests away (``tokencur limits``, ADR 0014)."""
-    with conn:
-        conn.execute(_V7_LIMIT_HITS)
-        conn.execute("PRAGMA user_version = 7")
+    conn.execute(_V7_LIMIT_HITS)
+    conn.execute("PRAGMA user_version = 7")
     return "added the limit_hits table for plan limits (tokencur limits)"
 
 
 def _v7_to_v8(conn: sqlite3.Connection) -> str:
     """Schema 8: the ``meter_readings`` table, for the plan usage an agent's
     own meter reported (``tokencur limits``, ADR 0015)."""
-    with conn:
-        conn.execute(_V8_METER_READINGS)
-        conn.execute("PRAGMA user_version = 8")
+    conn.execute(_V8_METER_READINGS)
+    conn.execute("PRAGMA user_version = 8")
     return "added the meter_readings table for Claude Code's usage meter"
 
 
@@ -601,9 +937,8 @@ def _v8_to_v9(conn: sqlite3.Connection) -> str:
     """Schema 9: ``list_usd`` on charges, the list price a bill states next
     to what it billed (Anthropic's cost report, ADR 0018). Stored charges
     keep none: their bills did not state one."""
-    with conn:
-        _add_column(conn, "charges", "list_usd REAL")
-        conn.execute("PRAGMA user_version = 9")
+    _add_column(conn, "charges", "list_usd REAL")
+    conn.execute("PRAGMA user_version = 9")
     return "added list_usd to billed charges (list price, when a bill states it)"
 
 
@@ -611,17 +946,45 @@ def _v9_to_v10(conn: sqlite3.Connection) -> str:
     """Schema 10: ``quantity_stated`` on charges, set when a bill gave no
     usage and the quantity is the period's length (ADR 0020). Stored
     charges stated that way say so in their detail, as ADR 0018 wrote it."""
-    with conn:
-        _add_column(conn, "charges", "quantity_stated INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            "UPDATE charges SET quantity_stated = 1 "
-            "WHERE detail LIKE '%stated over the period%'"
-        )
-        conn.execute("PRAGMA user_version = 10")
+    _add_column(conn, "charges", "quantity_stated INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        "UPDATE charges SET quantity_stated = 1 "
+        "WHERE detail LIKE '%stated over the period%'"
+    )
+    conn.execute("PRAGMA user_version = 10")
     return "added quantity_stated to billed charges (usage the bill did not give)"
 
 
-# Step from version N to N + 1, keyed by N.
+def _v10_to_v11(conn: sqlite3.Connection) -> str:
+    """Schema 11: when each call happened as a number, the calls added up by
+    hour, and which log files the ledger took in (ADR 0024). Stored rows get
+    their time and sums here; the first scan takes every log in once."""
+    for column in _V11_CLOCK:
+        _add_column(conn, "usage", column)
+    conn.execute(
+        "UPDATE usage SET moment = moment_of(timestamp), hour = hour_of(timestamp)"
+    )
+    conn.execute("CREATE INDEX usage_hour ON usage (hour)")
+    conn.execute("CREATE INDEX usage_session ON usage (session_id)")
+    conn.execute(_V11_COPYABLE)
+    conn.execute(_V11_HOURLY)
+    conn.execute("CREATE INDEX usage_hourly_hour ON usage_hourly (hour)")
+    conn.execute(f"INSERT INTO usage_hourly ({_SUM_FIELDS}) {_ADD_UP.format('1')}")
+    conn.execute(_V11_DIRTY_HOURS)
+    for trigger in _V11_TRIGGERS:
+        conn.execute(trigger)
+    conn.execute(_V11_SCANNED_FILES)
+    conn.execute(_V11_FILE_LINKS)
+    conn.execute("CREATE INDEX file_links_file ON file_links (file)")
+    conn.execute("PRAGMA user_version = 11")
+    return (
+        "added the calls of each hour and the log files already taken in, "
+        "so a run reads only what changed; the next scan goes through every log once"
+    )
+
+
+# Step from version N to N + 1, keyed by N. Each runs in the transaction of
+# ``_upgrade`` and must not commit it.
 _MIGRATIONS = {
     1: _v1_to_v2,
     2: _v2_to_v3,
@@ -632,7 +995,26 @@ _MIGRATIONS = {
     7: _v7_to_v8,
     8: _v8_to_v9,
     9: _v9_to_v10,
+    10: _v10_to_v11,
 }
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_HOUR_US = 3_600_000_000
+
+
+def moment_of(when: datetime) -> int:
+    """A time as ``usage.moment`` holds it: microseconds since 1970, UTC."""
+    return (when - _EPOCH) // timedelta(microseconds=1)
+
+
+def _moment(timestamp: str) -> int | None:
+    when = parse_timestamp(timestamp)
+    return None if when is None else moment_of(when)
+
+
+def _hour(moment: int | None) -> int | None:
+    return None if moment is None else moment // _HOUR_US
 
 
 def _utc_now() -> str:

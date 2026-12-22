@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 #: A prompt over this many tokens pays another price on a model priced by
-#: prompt length (Claude Haiku 5.5).
+#: prompt length (Claude Haiku 5.5). The ledger's hourly rollup is split by
+#: it, so another threshold needs a migration that adds it up again.
 LONG_PROMPT_TOKENS = 100_000
 
 
@@ -59,6 +60,11 @@ class UsageRecord:
         return self.timestamp[:10]
 
     @property
+    def calls(self) -> int:
+        """How many model calls this is: one (see ``UsageSum``)."""
+        return 1
+
+    @property
     def prompt_tokens(self) -> int:
         """The call's prompt length: every input token, cache reads and
         writes included, which is what a price by prompt length counts."""
@@ -68,6 +74,28 @@ class UsageRecord:
             + self.cache_write_5m_tokens
             + self.cache_write_1h_tokens
         )
+
+
+@dataclass(frozen=True, slots=True)
+class UsageSum(UsageRecord):
+    """Calls of one hour, or a part of it, that pay the same price, added
+    up: alike in source, model, request options and side of the long-prompt
+    threshold.
+
+    Rates move by the day at most, so the sum costs what its calls cost
+    one by one, and it is priced as if it were one. Its timestamp is where
+    that time begins, "" when the calls are undated; it names no session,
+    workspace or directory.
+    """
+
+    calls: int = 0
+    long_prompt: bool = False
+
+    @property
+    def prompt_tokens(self) -> int:
+        """A length on the side of ``LONG_PROMPT_TOKENS`` where each of the
+        calls is, which is all a price asks: the sum of theirs says nothing."""
+        return LONG_PROMPT_TOKENS + 1 if self.long_prompt else 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,11 +203,11 @@ def parse_timestamp(timestamp: str) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):  # OverflowError: year 1 or 9999, in UTC
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def in_period(
