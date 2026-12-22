@@ -35,7 +35,7 @@ from tokencur import (
 )
 from tokencur.export import export_csv
 from tokencur.fees import declared_fees, fee_rates
-from tokencur.focus import undated_count, unpriced_models
+from tokencur.focus import FOCUS_COLUMNS, undated_count, unpriced_models
 from tokencur.ingest import ai_cost, claude_code, github_ci, runpod
 from tokencur.pricing import ConfigError, load_discounts, provenance
 from tokencur.recommend import recommendations, render
@@ -107,6 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="subscriptions.json with your dated plans: each monthly fee becomes "
         "a purchase row, shared out over the usage it covers (default: "
         "~/.config/tokencur/subscriptions.json)",
+    )
+    export.add_argument(
+        "--columns",
+        type=_columns,
+        default=FOCUS_COLUMNS,
+        metavar="A,B,...",
+        help=f"write only these FOCUS columns (default: all {len(FOCUS_COLUMNS)})",
     )
     export.set_defaults(handler=_export)
 
@@ -306,6 +313,16 @@ def _currency(text: str) -> str:
     return text
 
 
+def _columns(text: str) -> list[str]:
+    names = list(dict.fromkeys(name.strip() for name in text.split(",")))
+    unknown = [name for name in names if name not in FOCUS_COLUMNS]
+    if unknown:
+        raise argparse.ArgumentTypeError(
+            f"not a column of the export: {', '.join(map(repr, unknown))}"
+        )
+    return names
+
+
 def _positive(text: str) -> float:
     try:
         value = float(text)
@@ -437,6 +454,7 @@ def _export(args: argparse.Namespace) -> int:
         billed,
         # A fee is shared over its whole cycle, whatever days are exported.
         fee_rates(fees, history),
+        args.columns,
     )
     print(
         f"wrote {rows} FOCUS charge rows to {args.output} ({provenance()})",

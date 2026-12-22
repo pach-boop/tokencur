@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import csv
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from itertools import chain
 from operator import itemgetter
@@ -36,20 +36,19 @@ def export_csv(
     charges: Iterable[BilledCharge] = (),
     fees: Iterable[SubscriptionFee] = (),
     fee_rates: Mapping[tuple[str, date], float] | None = None,
+    columns: Sequence[str] = FOCUS_COLUMNS,
 ) -> int:
     """Write FOCUS rows to ``output``; return the number of rows.
 
     ``fees`` become Purchase rows, and ``fee_rates`` (``fees.fee_rates``)
-    give each usage row its share of them.
+    give each usage row its share of them. ``columns`` picks some of
+    ``FOCUS_COLUMNS``: what they hold does not depend on the choice.
     """
-    # itemgetter pulls a row's values in column order in C; a row missing
-    # a column raises KeyError. (csv.DictWriter checked each row in Python
-    # and was most of an export's time.)
-    values = itemgetter(*FOCUS_COLUMNS)
+    values = _picker(columns)
     rows = 0
     with output.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
-        writer.writerow(FOCUS_COLUMNS)
+        writer.writerow(columns)
         for row in chain(
             to_focus_rows(records, discounts, fee_rates),
             charge_rows(charges),
@@ -58,6 +57,15 @@ def export_csv(
             writer.writerow(values(row))
             rows += 1
     return rows
+
+
+def _picker(columns: Sequence[str]) -> Callable[[dict], Sequence]:
+    """What pulls a row's values in column order: itemgetter, in C. A row
+    missing a column raises KeyError. (csv.DictWriter checked each row in
+    Python and was most of an export's time.)"""
+    if len(columns) == 1:  # itemgetter would give the lone value bare
+        return lambda row: (row[columns[0]],)
+    return itemgetter(*columns)
 
 
 def main(argv: list[str]) -> int:
