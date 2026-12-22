@@ -206,6 +206,35 @@ def test_the_summary_names_a_blocked_window_and_the_weeks_projection():
     assert hooks.summary({"windows": {"seven_day": None}}) == "no limit measured yet"
 
 
+@pytest.mark.parametrize(
+    ("figures", "shown"),
+    [
+        ({}, "week 68%"),  # a tokencur that gives no estimates
+        ({"usage_value": 700.0, "usage_value_estimated": 0.0}, "week 68%"),
+        ({"usage_value": 700.0, "usage_value_estimated": 5.0}, "week 68%"),
+        ({"usage_value": 700.0, "usage_value_estimated": 6.0}, "week ~68%"),
+        ({"usage_value": 700.0, "usage_value_estimated": 700.0}, "week ~68%"),
+        ({"usage_value": 0.9, "usage_value_estimated": 0.9}, "week ~68%"),
+        ({"usage_value": 0.9, "usage_value_estimated": 0.0}, "week 68%"),
+        (
+            {
+                "usage_value": 700.0,
+                "usage_value_estimated": 700.0,
+                "percent_of": "meter_reading",
+            },
+            "week 68%",
+        ),
+        ({"usage_value": 0.0, "usage_value_estimated": 0.0}, "week 68%"),
+    ],
+)
+def test_a_percentage_that_an_estimate_moves_is_marked(figures, shown):
+    week = {**FIGURES["windows"]["seven_day"], **figures}
+
+    line = hooks.summary({"windows": {"seven_day": week}}, projection=False)
+
+    assert line == shown
+
+
 def test_refresh_keeps_only_a_good_answer(_state, monkeypatch):
     answers = iter(
         [

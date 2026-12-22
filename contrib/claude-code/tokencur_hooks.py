@@ -289,6 +289,17 @@ def _measured(figures: dict) -> list[tuple[str, str, dict]]:
     return [(kind, label, w) for kind, label, w in found if isinstance(w, dict)]
 
 
+def _percent(window: dict) -> str:
+    """The share of a limit used: "68%", or "~68%" when an estimate moves it.
+    That is the part of calls to a model without a published price, valued at
+    an older one's (ADR 0025); the provider's own reading holds none."""
+    percent, value = window["percent"], window.get("usage_value") or 0
+    guessed = window.get("usage_value_estimated") or 0
+    read = window.get("percent_of") == "meter_reading"
+    moved = value > 0 and not read and percent * guessed / value >= 0.5
+    return f"{'~' if moved else ''}{percent:.0f}%"
+
+
 def summary(figures: dict, projection: bool = True) -> str:
     """One line: each window's share of its limit and, when the week's
     pace reaches its limit before the reset, when."""
@@ -298,7 +309,7 @@ def summary(figures: dict, projection: bool = True) -> str:
         if window.get("blocked"):
             parts.append(f"{label} at its limit until {_local(window['resets_at'])}")
         elif window.get("percent") is not None:
-            parts.append(f"{label} {window['percent']:.0f}%")
+            parts.append(f"{label} {_percent(window)}")
     line = " · ".join(parts) or "no limit measured yet"
     reaches = ((windows.get("seven_day") or {}).get("projection") or {}).get(
         "reaches_limit_at"

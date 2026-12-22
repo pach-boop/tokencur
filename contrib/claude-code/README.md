@@ -114,6 +114,9 @@ All optional, from the environment of Claude Code (or of the systemd unit):
 - The percent is what `tokencur limits` measures: by Claude Code's own meter
   when it was read in the current window, else against the lowest ceiling hit
   on the plan. It is a gauge, not a balance.
+- A `~` before a percentage (`week ~68%`) says that an estimate moves it: until
+  a new model has a published price, its calls are valued at an older one's
+  ([ADR 0025](../../docs/adr/0025-a-new-model-never-goes-blind.md)).
 - The status line shows the cache's age once it is an hour old: the cache is
   refreshed when a session opens and, with the timer, every 20 minutes.
 - The watch is Linux-only (`pgrep`, `notify-send`, systemd). The status line
