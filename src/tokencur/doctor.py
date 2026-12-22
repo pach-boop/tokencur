@@ -246,16 +246,22 @@ def _render_reconciliation(r: Reconciliation | None) -> list[str]:
         f"  {r.sessions:,} sessions closed with counters: tokencur values their "
         f"calls at ${r.tokencur_usd:,.2f}, Claude Code counted ${r.agent_usd:,.2f}"
     )
-    lines.append(
-        f"  tokencur sees {r.coverage:.1%}; the rest is in calls the "
-        "transcripts never record:"
-    )
-    lines.append(
-        f"    main models: ${r.counted_usd - r.tokencur_usd:,.2f} beyond the "
-        "calls their transcripts hold"
-    )
+    if r.coverage is not None:
+        lines.append(
+            f"  tokencur sees {r.coverage:.1%}; the rest is in calls the "
+            "transcripts never record:"
+        )
+        lines.append(
+            f"    main models: ${r.counted_usd - r.tokencur_usd:,.2f} beyond the "
+            "calls their transcripts hold"
+        )
     for model, cost in r.unseen_usd.items():
         lines.append(f"    {model}: ${cost:,.2f}, no call in any transcript")
+    for model, cost in r.unpriced_usd.items():
+        lines.append(
+            f"  not compared: {model}, which has no published price here "
+            f"(Claude Code counted ${cost:,.2f})"
+        )
     return lines
 
 

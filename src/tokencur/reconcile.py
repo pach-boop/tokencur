@@ -37,10 +37,13 @@ class Reconciliation:
     counted_usd: float  # Claude Code's cost for the models tokencur also saw
     unseen_usd: dict[str, float] = field(default_factory=dict)  # models only
     # Claude Code saw: every call to them is missing from the transcripts
+    unpriced_usd: dict[str, float] = field(default_factory=dict)  # models with
+    # no published price: tokencur saw their calls and has no value to compare
 
     @property
     def agent_usd(self) -> float:
-        """Everything Claude Code counted for these sessions."""
+        """What Claude Code counted for these sessions, without the models
+        tokencur has no price for: a missing price is not a missing call."""
         return self.counted_usd + sum(self.unseen_usd.values())
 
     @property
@@ -55,12 +58,17 @@ def reconcile(
     """Compare tokencur's value of ``records`` with ``counters``, chain by
     chain. Sessions without counters (still open, or cut off) are left out."""
     value: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    no_price: set[str] = set()
     for record in records:
-        value[record.session_id][record.model] += record_cost_usd(record) or 0.0
+        cost = record_cost_usd(record)
+        value[record.session_id][record.model] += cost or 0.0
+        if cost is None:
+            no_price.add(record.model)
     previous = {after: before for before, after in counters.continued.items()}
 
     sessions, tokencur, counted = 0, 0.0, 0.0
     unseen: dict[str, float] = defaultdict(float)
+    unpriced: dict[str, float] = defaultdict(float)
     for end, models in sorted(counters.costs.items()):
         if counters.continued.get(end) in counters.costs:
             continue  # its counters carry on at the end of the chain
@@ -73,8 +81,16 @@ def reconcile(
         sessions += 1
         tokencur += sum(v for s in chain for v in value.get(s, {}).values())
         for model, cost in models.items():
-            if model in seen:
-                counted += cost
-            else:
+            if model not in seen:
                 unseen[model] += cost
-    return Reconciliation(sessions, tokencur, counted, dict(sorted(unseen.items())))
+            elif model in no_price:
+                unpriced[model] += cost
+            else:
+                counted += cost
+    return Reconciliation(
+        sessions,
+        tokencur,
+        counted,
+        dict(sorted(unseen.items())),
+        dict(sorted(unpriced.items())),
+    )

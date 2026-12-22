@@ -11,8 +11,8 @@ from tokencur.reconcile import reconcile
 OPUS, HAIKU = "claude-opus-4-8", "claude-haiku-4-5-20251001"
 
 
-def _call(session: str, n: int) -> dict:
-    """A $5.00 call: 1M input tokens on claude-opus-4-8."""
+def _call(session: str, n: int, model: str = OPUS) -> dict:
+    """A call of 1M input tokens: $5.00 on claude-opus-4-8."""
     return {
         "type": "assistant",
         "sessionId": session,
@@ -20,7 +20,7 @@ def _call(session: str, n: int) -> dict:
         "timestamp": "2026-09-30T12:00:00.000Z",
         "message": {
             "id": f"msg_{session}_{n}",
-            "model": OPUS,
+            "model": model,
             "usage": {"input_tokens": 1_000_000, "output_tokens": 0},
         },
     }
@@ -137,3 +137,24 @@ def test_the_doctor_flags_a_gap_either_way(tmp_path, counted, problem):
     d = doctor.diagnose(sources, tmp_path / "ledger.sqlite3")
 
     assert any(problem in p for p in d.problems)
+
+
+@pytest.mark.parametrize("priced_calls", [2, 0])
+def test_a_model_without_a_price_is_not_a_missing_call(tmp_path, priced_calls):
+    """A new model is a price to add, not a log format that changed: its
+    calls are in the transcripts, only without a value."""
+    unknown = "claude-opus-4-99"
+    calls = [_call("A", n) for n in range(priced_calls)]
+    cost = {OPUS: 5.0 * priced_calls, unknown: 40.0}
+    _session(tmp_path, "A", [*calls, _call("A", 9, unknown), _counters("A", **cost)])
+    sources = ((tmp_path, claude_code.iter_usage_records),)
+
+    d = doctor.diagnose(sources, tmp_path / "ledger.sqlite3")
+
+    assert d.reconciliation.unpriced_usd == {unknown: 40.0}
+    assert d.reconciliation.coverage == (1.0 if priced_calls else None)
+    assert d.problems == []
+    assert (
+        f"  not compared: {unknown}, which has no published price here "
+        "(Claude Code counted $40.00)"
+    ) in doctor.render(d)
