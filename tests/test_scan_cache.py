@@ -208,8 +208,8 @@ def test_a_version_that_no_longer_runs_is_forgotten(logs, reads, monkeypatch):
 OLD_KEY = min(claude_code.READER.first_keys)
 
 
-def _run_0_17(logs, key: str = OLD_KEY) -> None:
-    """Leave the cache as tokencur 0.17 does after reading ``logs``."""
+def _run_before_0_19(logs, key: str = OLD_KEY) -> None:
+    """Leave the cache as tokencur 0.18 and older do after reading ``logs``."""
     _in_cache("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
     _in_cache(
         "CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER,"
@@ -222,8 +222,8 @@ def _run_0_17(logs, key: str = OLD_KEY) -> None:
         _in_cache("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)", *kept)
 
 
-def test_an_upgrade_from_0_17_starts_with_what_it_had_read(logs, reads):
-    _run_0_17(logs)
+def test_an_upgrade_from_before_0_19_starts_with_what_it_had_read(logs, reads):
+    _run_before_0_19(logs)
     reads.clear()
     records, *_ = _scan(logs)
     assert [r.output_tokens for r in records] == [10, 20]
@@ -231,7 +231,7 @@ def test_an_upgrade_from_0_17_starts_with_what_it_had_read(logs, reads):
 
 
 def test_the_parts_of_code_that_gave_others_are_read_again(logs, reads):
-    _run_0_17(logs, key="0.16's")
+    _run_before_0_19(logs, key="0.16's")
     reads.clear()
     _scan(logs)
     assert reads == ["a.jsonl", "b.jsonl"]
@@ -242,16 +242,18 @@ def _tables() -> set[str]:
     return {name for (name,) in found}
 
 
-def test_what_0_17_keeps_goes_once_it_no_longer_runs(logs):
-    _run_0_17(logs)
+def test_what_older_code_keeps_goes_once_it_no_longer_runs(logs):
+    _run_before_0_19(logs)
     _scan(logs)
     assert {"files", "meta"} <= _tables()  # it may still run: a hook, say
-    _in_cache("UPDATE readers SET used_on = '2026-01-01' WHERE reader LIKE '%0.17%'")
     _in_cache(
-        "UPDATE readers SET used_on = '2026-01-02' WHERE reader NOT LIKE '%0.17%'"
+        "UPDATE readers SET used_on = '2026-01-01' WHERE reader LIKE '%before 0.19%'"
+    )
+    _in_cache(
+        "UPDATE readers SET used_on = '2026-01-02' WHERE reader NOT LIKE '%before 0.19%'"
     )
     _write(logs / "ws" / "c.jsonl", _transcript("c", "req_3", 30))
-    _run_0_17(logs)  # and it did
+    _run_before_0_19(logs)  # and it did
     _scan(logs)
     assert {"files", "meta"} <= _tables()
     _in_cache("UPDATE readers SET used_on = '2026-01-01'")

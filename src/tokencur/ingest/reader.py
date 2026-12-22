@@ -65,7 +65,8 @@ class Reader:
     links: Callable[[Any], set[str]]
     join: Callable[[Path, list[Any]], Joined]
     stubs: Callable[[Any], dict[str, bool]] = _no_stubs
-    #: The keys under which tokencur 0.17 cached parts equal to version 1's.
+    #: The keys under which tokencur 0.17 and 0.18 cached parts equal to
+    #: version 1's.
     first_keys: frozenset[str] = frozenset()
 
     @property

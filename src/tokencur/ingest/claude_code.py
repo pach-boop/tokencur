@@ -174,8 +174,12 @@ READER = Reader(
     stubs=lambda part: part.stubs,
     first_keys=frozenset(
         {
+            # 0.17.0 and 0.17.1
             "c55d19aedf1ce8673adedc4439279b49d7a96609b377e0512f9b59ba40576c92",
+            # main between 0.17.1 and 0.18.0
             "614f77ef380283f87620a78fb178bdc3963e5b0728762563a703bb3c02c878f8",
+            # 0.18.0
+            "8b5eff6d0cdc7115ca28be6f61693fb5e343cbbcfb201691cb16c3948cbad197",
         }
     ),
 )

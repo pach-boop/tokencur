@@ -242,14 +242,14 @@ def _under(root: Path) -> tuple[int, bytes]:
     return len(prefix), prefix
 
 
-#: How ``readers`` names the parts of tokencur 0.17, which keeps them in two
-#: tables of its own, ``files`` and ``meta``, and does not say when it runs:
-#: it does while what they hold changes.
-_BEFORE = "tokencur 0.17"
+#: How ``readers`` names the parts of tokencur 0.18 and older, which keep them
+#: in two tables of their own, ``files`` and ``meta``, and do not say when they
+#: run: they do while what those hold changes.
+_BEFORE = "tokencur before 0.19"
 
 
 def _take_over(conn: sqlite3.Connection, reader: Reader, name: str) -> None:
-    """Start with what tokencur 0.17 read, where that is what ``reader``
+    """Start with what an older tokencur read, where that is what ``reader``
     gives: an upgrade then reads only the files that changed since."""
     if reader.read_version != 1 or not _has_old_tables(conn):
         return

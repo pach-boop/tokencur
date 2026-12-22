@@ -108,8 +108,12 @@ READER = Reader(
     join=lambda root, parts: Joined(list(_join(parts, ScanStats()))),
     first_keys=frozenset(
         {
+            # 0.17.0 and 0.17.1
             "d4d0958f2569644cf7f815c76565177dc4ebe0c8e0a77a3253098a3971095ad7",
+            # main between 0.17.1 and 0.18.0
             "8538b013b6608926f8b65eeaee116fca31973970a4306a5f518eec0705ec6a5c",
+            # 0.18.0
+            "ae979875f02b761e7f67aeb27acf67cb7497bdbe9503ad49f72d86c985521511",
         }
     ),
 )
