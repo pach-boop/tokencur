@@ -2,8 +2,10 @@
 
 import json
 import os
+import sqlite3
 import time
-from dataclasses import asdict
+from contextlib import closing
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -147,15 +149,115 @@ def test_a_deleted_file_is_forgotten(logs, tmp_path):
     (logs / "ws" / "a.jsonl").unlink()
     records, *_ = _scan(logs)
     assert [r.session_id for r in records] == ["b"]
-    kept = cache.FileCache(logs, claude_code._code_key())
-    assert kept.get(logs / "ws" / "a.jsonl", os.stat(logs / "ws" / "b.jsonl")) is None
+    assert _in_cache("SELECT path FROM parts") == [(str(logs / "ws" / "b.jsonl"),)]
 
 
-def test_other_reading_code_discards_the_cache(logs, reads, monkeypatch):
+def _use(monkeypatch, module, version: int) -> None:
+    """Go on as the tokencur whose reader of these logs is ``version``."""
+    reader = replace(module.READER, read_version=version)
+    monkeypatch.setattr(module, "READER", reader)
+
+
+def _in_cache(sql: str, *values) -> list[tuple]:
+    with closing(sqlite3.connect(os.environ["TOKENCUR_CACHE"])) as conn, conn:
+        return conn.execute(sql, values).fetchall()
+
+
+def test_a_long_read_keeps_what_it_has_as_it_goes(logs, monkeypatch):
+    """A hook's timeout kills it halfway: the next run goes on from there."""
+    monkeypatch.setattr(cache, "_SAVE_EVERY_S", 0)
+    read, kept = claude_code._read_file, []
+
+    def spy(path, workspace):
+        kept.append(_in_cache("SELECT COUNT(*) FROM parts")[0][0])
+        return read(path, workspace)
+
+    monkeypatch.setattr(claude_code, "_read_file", spy)
+
     _scan(logs)
-    monkeypatch.setattr(claude_code, "_code_key", lambda: "other code")
+
+    assert kept == [0, 1]
+
+
+def test_a_new_version_of_the_reader_reads_every_file(logs, reads, monkeypatch):
+    _scan(logs)
+    _use(monkeypatch, claude_code, 2)
     _scan(logs)
     assert reads == ["a.jsonl", "b.jsonl"] * 2
+
+
+def test_two_versions_side_by_side_do_not_discard_each_others_parts(
+    logs, reads, monkeypatch
+):
+    """An installed tokencur and a checkout, or a hook of the older one."""
+    for version in 1, 2, 1, 2, 1:
+        _use(monkeypatch, claude_code, version)
+        _scan(logs)
+    assert reads == ["a.jsonl", "b.jsonl"] * 2  # once for each
+
+
+def test_a_version_that_no_longer_runs_is_forgotten(logs, reads, monkeypatch):
+    _scan(logs)
+    _in_cache("UPDATE readers SET used_on = '2026-01-01'")
+    _use(monkeypatch, claude_code, 2)
+    _scan(logs)
+    assert _in_cache("SELECT DISTINCT reader FROM parts") == [("claude-code 2",)]
+    assert _in_cache("SELECT reader FROM readers") == [("claude-code 2",)]
+
+
+OLD_KEY = min(claude_code.READER.first_keys)
+
+
+def _run_0_17(logs, key: str = OLD_KEY) -> None:
+    """Leave the cache as tokencur 0.17 does after reading ``logs``."""
+    _in_cache("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+    _in_cache(
+        "CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER,"
+        " mtime_ns INTEGER, part TEXT)"
+    )
+    _in_cache("INSERT OR REPLACE INTO meta VALUES (?, ?)", f"code:{logs}", key)
+    for path in logs.rglob("*.jsonl"):
+        stat, part = path.stat(), claude_code.READER.read(logs, path)
+        kept = str(path), stat.st_size, stat.st_mtime_ns, json.dumps(part.to_json())
+        _in_cache("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)", *kept)
+
+
+def test_an_upgrade_from_0_17_starts_with_what_it_had_read(logs, reads):
+    _run_0_17(logs)
+    reads.clear()
+    records, *_ = _scan(logs)
+    assert [r.output_tokens for r in records] == [10, 20]
+    assert reads == []
+
+
+def test_the_parts_of_code_that_gave_others_are_read_again(logs, reads):
+    _run_0_17(logs, key="0.16's")
+    reads.clear()
+    _scan(logs)
+    assert reads == ["a.jsonl", "b.jsonl"]
+
+
+def _tables() -> set[str]:
+    found = _in_cache("SELECT name FROM sqlite_master WHERE type = 'table'")
+    return {name for (name,) in found}
+
+
+def test_what_0_17_keeps_goes_once_it_no_longer_runs(logs):
+    _run_0_17(logs)
+    _scan(logs)
+    assert {"files", "meta"} <= _tables()  # it may still run: a hook, say
+    _in_cache("UPDATE readers SET used_on = '2026-01-01' WHERE reader LIKE '%0.17%'")
+    _in_cache(
+        "UPDATE readers SET used_on = '2026-01-02' WHERE reader NOT LIKE '%0.17%'"
+    )
+    _write(logs / "ws" / "c.jsonl", _transcript("c", "req_3", 30))
+    _run_0_17(logs)  # and it did
+    _scan(logs)
+    assert {"files", "meta"} <= _tables()
+    _in_cache("UPDATE readers SET used_on = '2026-01-01'")
+    _scan(logs)
+    assert not {"files", "meta"} & _tables()
+    assert len(_in_cache("SELECT 1 FROM parts")) == 3
 
 
 def test_the_cache_keeps_no_message_content(logs):
@@ -285,8 +387,8 @@ def test_each_source_keeps_its_own_part_of_the_cache(
     _codex_scan(rollouts)
     assert reads == ["a.jsonl", "b.jsonl"]
     assert rollout_reads == ["rollout-a.jsonl", "rollout-b.jsonl"]
-    # Other reading code for one source discards only what its files gave.
-    monkeypatch.setattr(codex, "_code_key", lambda: "other code")
+    # Another version of one source's reader reads only its files again.
+    _use(monkeypatch, codex, 2)
     _codex_scan(rollouts)
     _scan(logs)
     assert rollout_reads == ["rollout-a.jsonl", "rollout-b.jsonl"] * 2
