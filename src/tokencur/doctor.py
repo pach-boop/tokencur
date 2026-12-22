@@ -187,7 +187,7 @@ def _check_ledger(path: Path) -> LedgerCheck:
         return check
     try:
         uri = path.resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as conn:
+        with closing(sqlite3.connect(uri, uri=True, timeout=ledger.BUSY_S)) as conn:
             check.schema = conn.execute("PRAGMA user_version").fetchone()[0]
             check.integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
             tables = {n for (n,) in conn.execute("SELECT name FROM sqlite_master")}
@@ -215,13 +215,17 @@ def _check_ledger(path: Path) -> LedgerCheck:
                     "SELECT COUNT(*) FROM superseded"
                 ).fetchone()[0]
     except sqlite3.DatabaseError as exc:
-        check.error = str(exc)
+        check.error = (
+            "another tokencur is still writing it; try again in a moment"
+            if ledger.is_busy(exc)
+            else f"not a readable SQLite ledger ({exc})"
+        )
     return check
 
 
 def _ledger_problems(check: LedgerCheck) -> list[str]:
     if check.error:
-        return [f"ledger: not a readable SQLite ledger ({check.error})"]
+        return [f"ledger: {check.error}"]
     if check.present and check.integrity != "ok":
         return [f"ledger: SQLite integrity check failed ({check.integrity})"]
     if check.schema > ledger.SCHEMA_VERSION:

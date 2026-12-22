@@ -1,9 +1,11 @@
 import csv
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 
-from tokencur import __version__, cli, sources
+from tokencur import __version__, cli, ledger, sources
 from tokencur.ingest import claude_code
 
 
@@ -286,3 +288,19 @@ def test_currency_needs_a_code_and_a_positive_rate(args):
     with pytest.raises(SystemExit) as exit_:
         cli.main(["report", *args])
     assert exit_.value.code == 2
+
+
+@pytest.mark.parametrize("command", ["report", "limits", "recommend", "doctor"])
+def test_a_ledger_that_another_run_is_writing_is_not_a_damaged_one(
+    command, logs, monkeypatch, capsys
+):
+    monkeypatch.setattr(ledger, "BUSY_S", 0.01)
+    ledger.connect(ledger.default_path()).close()
+    with closing(sqlite3.connect(ledger.default_path())) as other:
+        other.execute("BEGIN EXCLUSIVE")
+
+        assert cli.main([command]) == 1
+
+    said = "".join(capsys.readouterr())
+    assert "another tokencur is still writing" in said
+    assert "damaged" not in said and "not a readable" not in said

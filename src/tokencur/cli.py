@@ -303,7 +303,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ledger.LedgerError, ConfigError, outcomes.OutcomesError) as exc:
         _fail(str(exc))
     except sqlite3.DatabaseError as exc:
-        _fail(f"the ledger looks damaged ({exc}); run `tokencur doctor`")
+        if ledger.is_busy(exc):
+            _fail("another tokencur is still writing the ledger; try again in a moment")
+        else:
+            _fail(f"the ledger looks damaged ({exc}); run `tokencur doctor`")
     return 1
 
 

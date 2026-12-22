@@ -69,6 +69,13 @@ class LedgerError(RuntimeError):
     """The ledger file cannot be used: damaged, or from a newer tokencur."""
 
 
+def is_busy(exc: sqlite3.Error) -> bool:
+    """Whether ``exc`` only says that another run was writing for longer
+    than this one waits: nothing is wrong with the ledger."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF == sqlite3.SQLITE_BUSY
+
+
 # One column per UsageRecord field; the round-trip test fails if the
 # dataclass gains a field the ledger does not store.
 _FIELDS = (
@@ -771,6 +778,8 @@ def _schema(conn: sqlite3.Connection, path: Path) -> int:
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.DatabaseError as exc:
+        if is_busy(exc):
+            raise
         raise LedgerError(
             f"{path} is not a readable tokencur ledger ({exc}). Restore a "
             f"backup kept next to it ({path.name}.schema-N.bak), or move it "
