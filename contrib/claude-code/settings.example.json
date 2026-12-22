@@ -26,6 +26,28 @@
           }
         ]
       }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/src/tokencur/contrib/claude-code/tokencur_hooks.py budget-alert",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/src/tokencur/contrib/claude-code/tokencur_hooks.py budget-alert",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
