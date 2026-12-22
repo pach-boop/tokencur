@@ -659,6 +659,12 @@ def _import(args: argparse.Namespace) -> int:
     if not charges:
         _fail("no billed charges in those files")
         return 1
+    if any(map(ai_cost.repeats_cost, charges)):
+        _fail(
+            "a cost report split by team (rbac_group_id) counts a person who is "
+            "in two teams twice: save it without that split"
+        )
+        return 1
     clashes = ai_cost.conflicts(charges, ledger.read_charges())
     for clash in clashes:
         _fail(

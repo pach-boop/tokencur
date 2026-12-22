@@ -66,6 +66,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   blamed the log format when the calls were there and only their price was not.
 - **`limits` names the calls it leaves out for want of a price over the last
   seven days too**, the span its pace is measured on.
+- **An API cost report split by who made the requests keeps all its lines**
+  (ADR 0018). Anthropic's `actor` and OpenAI's `user_id` and `api_key_id` were
+  not read, so the lines they tell apart had one id and the ledger kept the
+  last of them: $20 of a synthetic $30. They are read now, without names or
+  e-mail addresses, and lines that no field tells apart are added up. A report
+  split by team is refused, because it counts a person in two teams twice. No
+  line imported before changes; to read such a report again, first delete its
+  old line from the ledger's `charges` table.
 
 ## [0.17.1] - 2026-12-21
 

@@ -19,6 +19,7 @@ from tokencur.ingest import ai_cost
 BILLING = Path(__file__).parent / "fixtures" / "billing"
 LEGACY = BILLING / "anthropic-cost-report.json"
 ANALYTICS = BILLING / "anthropic-analytics-cost.json"
+BY_ACTOR = BILLING / "anthropic-analytics-cost-by-actor.json"
 OPENAI = BILLING / "openai-organization-costs.json"
 
 
@@ -77,12 +78,70 @@ def test_openai_reads_both_names_of_the_results_array():
     assert charges[0].period_start == "2026-11-01T00:00:00Z"
 
 
-def test_a_file_reads_the_same_with_or_without_its_saved_request(tmp_path):
-    wrapped = json.loads(LEGACY.read_text(encoding="utf-8"))
+def test_a_report_split_by_who_made_the_requests_keeps_every_line():
+    """Who made them is an object in the report. Read as nothing, it left all
+    the day's lines with one id, and the ledger kept the last of them."""
+    charges = list(ai_cost.iter_anthropic(BY_ACTOR))
+
+    ledger.record_charges(charges)
+    kept = ledger.read_charges()
+    assert sum(c.amount_usd for c in kept) == pytest.approx(27.60)
+    assert {ai_cost.fields_of(c).get("actor") for c in kept} == {
+        "user_fixture01",
+        "svac_fixture01",
+        "apikey_fixture02",
+        "arn:aws:iam::000000000000:role/fixture",
+        None,
+    }
+    # The id tells people apart: their name and address are not kept.
+    assert "Fixture Person" not in repr(kept)
+    assert "person@example.com" not in repr(kept)
+
+
+def test_lines_a_report_cannot_tell_apart_are_one_charge():
+    """Anthropic gives each identity it cannot name a row of its own, all of
+    them alike: their money adds up."""
+    (unnamed,) = (
+        c for c in ai_cost.iter_anthropic(BY_ACTOR) if not ai_cost.fields_of(c)
+    )
+
+    assert unnamed.amount_usd == pytest.approx(1.60)
+    assert unnamed.list_usd == pytest.approx(1.70)
+    assert (unnamed.quantity, unnamed.unit) == (40.0, "Requests")
+
+
+def test_openai_reads_every_field_a_report_can_be_split_by(tmp_path):
+    def line(dollars: float, **fields: str) -> dict:
+        amount = {"value": dollars, "currency": "usd"}
+        return {"object": "organization.costs.result", "amount": amount, **fields}
+
+    day = {"start_time": 1793491200, "end_time": 1793577600}
+    results = [
+        line(1.0, user_id="user-1", api_key_id="key_1"),
+        line(2.0, user_id="user-1", api_key_id="key_2"),
+        line(4.0, user_id="user-2", api_key_id="key_3"),
+        # A field no version of this reader knows: added up, never dropped.
+        line(8.0, x_new="a"),
+        line(16.0, x_new="b"),
+    ]
+    page = {"object": "page", "data": [{**day, "results": results}]}
+    path = tmp_path / "costs.json"
+    # The same page saved twice is one page.
+    path.write_text(json.dumps([page, page]), encoding="utf-8")
+
+    charges = list(ai_cost.iter_openai(path))
+
+    assert [c.amount_usd for c in charges] == [1.0, 2.0, 4.0, 24.0]
+    assert len({c.record_id for c in charges}) == 4
+
+
+@pytest.mark.parametrize("report", [LEGACY, BY_ACTOR])
+def test_a_file_reads_the_same_with_or_without_its_saved_request(report, tmp_path):
+    wrapped = json.loads(report.read_text(encoding="utf-8"))
     bare = tmp_path / "bare.json"
     bare.write_text(json.dumps(wrapped["response"]), encoding="utf-8")
 
-    assert list(ai_cost.iter_anthropic(bare)) == list(ai_cost.iter_anthropic(LEGACY))
+    assert list(ai_cost.iter_anthropic(bare)) == list(ai_cost.iter_anthropic(report))
 
 
 def test_unreadable_files_yield_nothing(tmp_path):
@@ -166,6 +225,22 @@ def test_import_refuses_a_second_grouping_of_the_same_days(capsys):
 
 def test_one_import_of_two_groupings_is_refused_too(capsys):
     assert cli.main(["import", "anthropic-cost", str(LEGACY), str(ANALYTICS)]) == 1
+    assert ledger.read_charges() == []
+
+
+def test_a_report_split_by_team_is_refused(tmp_path, capsys):
+    """ "A user in several groups contributes their full usage to each of
+    those groups' rows, so the named-group rows overlap and their sum can
+    exceed the org total" (Anthropic's API reference)."""
+    report = json.loads(ANALYTICS.read_text(encoding="utf-8"))
+    for row, team in zip(report["response"]["data"], "ab", strict=True):
+        row["group"]["rbac_group_id"] = f"rbac_group_{team}"
+    path = tmp_path / "by-team.json"
+    path.write_text(json.dumps(report["response"]), encoding="utf-8")
+
+    assert cli.main(["import", "anthropic-cost", str(path)]) == 1
+
+    assert "in two teams twice" in capsys.readouterr().err
     assert ledger.read_charges() == []
 
 
