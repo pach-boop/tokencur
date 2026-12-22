@@ -81,6 +81,9 @@ _SAME_RESET = timedelta(minutes=2)
 #: whole-percent rounding tilts it.
 _LINE_READINGS = 3
 _LINE_SPREAD = 20.0
+#: Usage values this close, as a share, are one: the same calls added up in
+#: another order. A line through them would be drawn by rounding alone.
+_SAME_VALUE = 1e-9
 #: Within one week the meter only rises, give or take rounding. A reading
 #: this many points under the one before it, with the same reset, means the
 #: limit was reset early: on 2026-11-28 a full reset took the week from 94%
@@ -543,11 +546,12 @@ def _line(points: list[tuple[float, float]]) -> tuple[float, float] | None:
     percents = [percent for _, percent in points]
     if len(points) < _LINE_READINGS or max(percents) - min(percents) < _LINE_SPREAD:
         return None
-    mean_value = sum(value for value, _ in points) / len(points)
-    mean_percent = sum(percents) / len(points)
-    spread = sum((value - mean_value) ** 2 for value, _ in points)
-    if spread == 0:
+    values = [value for value, _ in points]
+    if max(values) - min(values) <= _SAME_VALUE * max(values):
         return None  # the meter moved while no usage logged here did
+    mean_value = sum(values) / len(points)
+    mean_percent = sum(percents) / len(points)
+    spread = sum((value - mean_value) ** 2 for value in values)
     slope = (
         sum((value - mean_value) * (p - mean_percent) for value, p in points) / spread
     )

@@ -381,6 +381,15 @@ def test_the_line_leaves_out_readings_from_before_the_plan():
     assert window.meter_limit == pytest.approx(750.0 / 0.80)
 
 
+def test_no_line_goes_through_the_rounding_of_one_value():
+    """The meter moved while no usage logged here did: the readings all have
+    the same usage value, give or take the last bit of a sum."""
+    more = 0.1 + 0.2
+    points = [(0.3, 30.0), (0.3, 45.0), (more, 60.0), (more, 80.0)]
+
+    assert limits._line(points) is None
+
+
 def test_a_line_that_falls_is_no_line():
     result = limits.limits(
         WEEK_CALLS, [], None, NOW, readings=_week_readings(80, 50, 20)
