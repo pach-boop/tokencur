@@ -259,7 +259,10 @@ def test_corrections_to_published_figures_are_disclosed():
     snap = snapshot([_record("2026-09-15")], None)
     html = render_html(snap)
 
-    assert snap["corrections"][0]["date"] == "2026-10-02"
+    dates = [c["date"] for c in snap["corrections"]]
+    assert dates == sorted(dates, reverse=True)  # newest first
+    assert "Correction · 2026-12-21" in html
+    assert "$0.07" in html and "$0.15" in html  # Haiku 5.5, long prompts
     assert "Correction · 2026-10-02" in html
     assert "$685.66" in html and "$332.95" in html
     assert "$240.49" in html and "$96.59" in html  # outlay, plan by plan

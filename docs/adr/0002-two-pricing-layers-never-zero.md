@@ -41,3 +41,10 @@ makes the total look right while it is wrong.
 - The snapshot is third-party data inside the package. Its git history
   is the audit trail, published as the price card's change log.
 - Rates are current, not point-in-time: see ADR 0007.
+
+## Update 2026-12-21
+
+ADR 0025 adds an estimate for a model neither layer prices, at the rates
+of its nearest older relative. It is not a third layer: `rates_for` still
+returns nothing for that model and no total includes it, except the
+`limits` gauge, which says how much of each figure is estimated.

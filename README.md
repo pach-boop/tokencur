@@ -62,11 +62,14 @@ after the agents delete their logs.
    models across Anthropic, OpenAI, Gemini, DeepSeek, Kimi/Moonshot, GLM/Z.ai and
    Ollama, refreshed daily by the [price-watch action](https://github.com/pach-boop/tokencur/blob/main/.github/workflows/price-watch.yml);
    models LiteLLM retires keep their last known rate, so historical usage stays priced).
-   Unknown models surface as *unpriced usage* rather than silently costing $0.
+   Unknown models surface as *unpriced usage* rather than silently costing $0, with
+   an estimate next to it when an older model of the same family has a price
+   ([ADR 0025](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0025-a-new-model-never-goes-blind.md)).
    Rates are point-in-time: each call is valued at the list rate in force on its
    day, from a rate history the snapshot keeps. Request options that change the
    price are applied as Claude Code logs them: fast mode (2x), US-only inference
-   (1.1x) and the Batch API (0.5x).
+   (1.1x) and the Batch API (0.5x). So is the length of the prompt, on the one model
+   Anthropic prices by it: Claude Haiku 5.5 costs 5x over 100,000 input tokens.
 4. **Explainable over clever** — every line that ships is one the maintainer fully
    understands and can defend.
 5. **Reproducible figures** — the report, the export, the outcomes views and the
@@ -340,10 +343,11 @@ Agents change their log formats without notice. `tokencur doctor` scans every
 source read-only and reports files, usage lines, records, unreadable lines and
 the agent versions the logs name. It flags what looks like a format change:
 log files with no usage lines, usage lines that yield no records, or more than
-1% unreadable lines. It also checks the ledger's schema and SQLite integrity
-and prints the pricing snapshot's SHA-256. It exits 1 when anything needs
-attention. A malformed line is skipped, never guessed at, and never stops a
-scan.
+1% unreadable lines. It also checks the ledger's schema and SQLite integrity,
+names each model without a published price and the older relative that
+estimates it, and prints the pricing snapshot's SHA-256. It exits 1 when
+anything needs attention. A malformed line is skipped, never guessed at, and
+never stops a scan.
 
 It also reconciles tokencur with Claude Code's own accounting. When a session
 ends, Claude Code writes the cost it counted for each model, including calls it
@@ -427,6 +431,21 @@ week: $111.07 = 10% of the lowest ceiling since Wed 2026-10-14 05:00 CST; resets
   average, always at or above it, where the lowest ceiling in dollars alone
   was 32 points off
   ([ADR 0022](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0022-five-hour-ceiling-at-the-windows-model-mix.md)).
+- **A new model still counts.** Until a model has a published price, its calls
+  are in no total. Here they are included at the rates of its nearest older
+  relative, because a gauge that leaves them out reads near zero, and the view
+  says how much of each figure that is. On 2026-12-21, without the price of
+  Claude Opus 5.6, it reads:
+
+  ```text
+  week: $181.25 ($12.79 of it estimated) = 14% of the limit by Claude Code's meter (13% at Mon 2026-12-21 18:53 CST) since Wed 2026-12-16 05:00 CST; resets Wed 2026-12-23 05:00 CST (in 1d 9h)
+
+  estimated, no published price: claude-opus-5-6 x89 at claude-opus-5-5 rates, $12.79 (counted in these figures)
+  ```
+
+  `report` shows the same estimate outside its totals, and `export` leaves
+  those calls out and says how many
+  ([ADR 0025](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0025-a-new-model-never-goes-blind.md)).
 - **A gauge, not a balance.** Limits are not priced like the API, and usage
   these logs do not hold (claude.ai chat, Claude Code's background calls)
   draws on the same limits. Several agents on one subscription share the same
@@ -439,7 +458,10 @@ usage value, the share of the limit and what it was measured against
 `meter_reading`, `lowest_ceiling_by_mix` or `lowest_ceiling`), the
 reset, for five hours the model `mix` when one is fit, and for the week when
 its pace reaches the limit and, under `models`, each model's own weekly limit
-with the same figures. The status line and hooks in
+with the same figures. `usage_value_estimated` is the part of a window's usage
+value that rests on an estimate; `estimates` lists it by model, with the relative
+whose rates it uses, and `unpriced` counts the calls left out for want of one. The
+status line and hooks in
 [`contrib/claude-code/`](https://github.com/pach-boop/tokencur/tree/main/contrib/claude-code)
 read it.
 
@@ -507,7 +529,12 @@ tokencur prices   # regenerates docs/prices/
 A daily [price-watch action](https://github.com/pach-boop/tokencur/blob/main/.github/workflows/price-watch.yml) refreshes the
 vendored snapshot and commits whenever it changes, with a message that names
 what moved (rate moves, models added, models retired upstream and kept at their
-last rate), then regenerates this page from that history.
+last rate), then regenerates this page from that history. The same action compares
+the curated card with Anthropic's own
+[pricing page](https://platform.claude.com/docs/en/about-claude/pricing) and keeps one
+issue open while they differ: a model the card lacks, a rate that is not the page's, or
+a row it could not read. A person makes the change
+([ADR 0025](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0025-a-new-model-never-goes-blind.md)).
 
 ## Roadmap
 
@@ -564,6 +591,10 @@ last rate), then regenerates this page from that history.
   cache reads, on 2026-10-07); a test fails on any curated rate that changes
   without a dated history entry or a declared correction
   ([ADR 0011](https://github.com/pach-boop/tokencur/blob/main/docs/adr/0011-curated-rates-change-only-on-the-record.md)).
+- Prices by prompt length are applied to Claude Haiku 5.5 only. LiteLLM also lists
+  higher ones for GPT-5.4 and later (over 272,000 tokens) and Gemini Pro (over
+  200,000), which the snapshot does not keep: those calls are valued at the
+  short-prompt price and read low.
 - Older log formats don't break down cache writes by TTL; totals are attributed to the
   5-minute tier (slight underestimate), documented in the parser.
 - Daily buckets use the UTC dates recorded in the logs; a late-night local session can

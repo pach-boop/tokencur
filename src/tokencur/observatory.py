@@ -52,6 +52,13 @@ DEFAULT_SUBSCRIPTIONS = Path("subscriptions.json")
 # Each entry stays for good: the page says what changed and by how much.
 CORRECTIONS: tuple[dict[str, str], ...] = (
     {
+        "date": "2026-12-21",
+        "what": "Claude Haiku 5.5 costs five times as much on a prompt over "
+        "100,000 tokens, and every call was valued at the lower price. The "
+        "edition of 2026-11-14 published $0.07 of usage value for the model; "
+        "the same calls come to $0.15.",
+    },
+    {
         "date": "2026-10-02",
         "what": "Subscription fees were counted across the whole window, as if "
         "all three plans had been paid every day of it. Each plan now counts "
