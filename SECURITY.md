@@ -68,16 +68,22 @@
   copies the ledger next to itself as `<name>.schema-<N>.bak`, also
   `0600`. CI runs you import, the plan limit hits `tokencur limits` finds
   and the usage meter readings it or `tokencur budget` finds are kept there
-  too. `export` writes the CSV
-  you name, and `observatory` and
-  `prices` write their pages where you point them (by default
-  `docs/observatory` and `docs/prices` under the current directory).
+  too. So that a run reads only the logs that changed, it also holds each
+  log file's path, size and modification time, 64-bit hashes of the message,
+  session and call ids that tie one file to another, and whether each of its
+  rate-limit stubs could be read, under its request and message ids or a hash
+  of the line; and the calls added up by hour and model (ADR 0024). `export`
+  writes the CSV you name, and `observatory` and `prices` write their pages
+  where you point them (by default `docs/observatory` and `docs/prices` under
+  the current directory).
 - **Writes** a scan cache at `~/.cache/tokencur/scan-cache.sqlite3`
   (honours `$XDG_CACHE_HOME`, or `$TOKENCUR_CACHE`; `off` turns it off),
   `0600` in a `0700` directory. It holds what each Claude Code
   transcript and Codex rollout gave the scan: the fields listed above,
   never message content. A rate-limit stub without ids is kept as a hash of its line
-  (ADR 0019). Deleting it only costs one full read of the logs.
+  (ADR 0019). When a version of tokencur reads the logs another way, what the
+  one before kept stays until no run has used it for 14 days (ADR 0024).
+  Deleting the cache only costs one full read of the logs.
 - **Network**: none at runtime, with one exception: in a partial clone,
   git downloads the past versions of the pricing snapshot that
   `tokencur prices` asks for. Six scripts go online when you run them:

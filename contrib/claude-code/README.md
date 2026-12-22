@@ -29,7 +29,7 @@ through a cache.
   with its own id.
 - **Several sessions share one plan.** The cache lets every status line and
   every new session show the same limits without each running tokencur, which
-  takes a few seconds on a large history.
+  takes minutes the first time it reads a large history.
 - **An agent does not see what it spends.** Neither do you, until you look.
   An alert that reaches the session while it works leaves something to decide.
 
