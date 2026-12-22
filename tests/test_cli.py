@@ -56,7 +56,8 @@ def test_help_lists_every_command(capsys):
         cli.main(["--help"])
 
     out = capsys.readouterr().out
-    for command in ("report", "export", "recommend", "limits", "observatory", "prices"):
+    commands = "report export recommend limits budget observatory prices"
+    for command in commands.split():
         assert command in out
 
 

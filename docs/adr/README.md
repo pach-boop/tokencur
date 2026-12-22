@@ -31,3 +31,4 @@ prints can be traced. Format: [Michael Nygard's ADRs](https://cognitect.com/blog
 | [0022](0022-five-hour-ceiling-at-the-windows-model-mix.md) | The five-hour ceiling at each window's model mix | Accepted |
 | [0023](0023-focus-1-5-ai-model-billing.md) | FOCUS 1.5: model and token properties in SkuPriceDetails | Accepted |
 | [0025](0025-a-new-model-never-goes-blind.md) | A new model never goes blind: prices by prompt length, labelled estimates, a daily look at the source | Accepted |
+| [0026](0026-budgets-measured-while-they-are-spent.md) | Budgets measured while they are spent, and each alert told once | Accepted |

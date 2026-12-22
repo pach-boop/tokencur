@@ -11,9 +11,12 @@ settings.example.json shows.
                   session how close the plan limits are and how to
                   measure its own context
   session-end     SessionEnd hook: logs the end
+  budget-alert    PostToolBatch and UserPromptSubmit hook: tells the
+                  session each alert its budgets cross, once
   context ID      a session's context, read from its transcript (an
                   agent can run it on itself); ID may be a prefix
   refresh         runs `tokencur limits --json` into the cache
+  refresh-budget  runs `tokencur budget --json` into its cache
   watch           desktop notice when a limit crosses a step (a systemd
                   timer runs it, see systemd/)
 
@@ -21,7 +24,10 @@ Settings, all optional, come from the environment:
 
   TOKENCUR_BIN            the tokencur command (default: tokencur)
   TOKENCUR_PLANS          a subscriptions.json for `tokencur limits --plans`
-  TOKENCUR_STATE_DIR      cache, session log and watch marks
+  TOKENCUR_BUDGETS        the budgets to alert on (default:
+                          ~/.config/tokencur/budgets.json; no file, no alerts)
+  TOKENCUR_BUDGET_EVERY   seconds between two measures of them (default: 60)
+  TOKENCUR_STATE_DIR      caches, session log, and marks of what was told
                           (default: $XDG_STATE_HOME/tokencur-hooks)
   TOKENCUR_CONTEXT_CUT    context, in tokens, past which to start a new
                           session (default: 300000)
@@ -34,11 +40,10 @@ Settings, all optional, come from the environment:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import time
 from datetime import datetime
@@ -49,9 +54,25 @@ try:
 except ImportError:  # Windows: refreshes are not serialized there
     fcntl = None
 
+# subprocess and shutil are imported where they are used. The status line and
+# the budget hook run all day long and seldom start a program, and loading
+# those two would take a third of their time.
+
 #: The session-start hook refreshes a cache older than this. `tokencur
 #: limits` takes a few seconds, too long to wait for when a session opens.
 STALE_SECONDS = 20 * 60
+#: The events that take a budget alert: both add it to what the model reads
+#: next. On others it would do more than that (after a Stop, go on working).
+BUDGET_EVENTS = ("PostToolBatch", "UserPromptSubmit")
+#: After measuring the budgets, rest for this many times what it took: a long
+#: history never takes more than a tenth of one core.
+BUDGET_REST = 10
+#: A tokencur command is stopped after this long, and one that has not
+#: answered in a while more was killed with its session.
+TIMEOUT, LOST = 120, 150
+#: Budgets that still cannot be measured after this long are worth a notice.
+#: One failure is not: another tokencur may have had the ledger.
+FAILING_SECONDS = 5 * 60
 #: The last call sits near the end of a transcript; reading only the tail
 #: keeps the status line fast on long sessions.
 TAIL_BYTES = 2_000_000
@@ -178,38 +199,72 @@ def read_cache() -> tuple[dict, float] | None:
         return None
 
 
-def refresh() -> int:
-    """Runs `tokencur limits --json` into the cache. One at a time: when
-    several sessions open together, the others leave it to the first."""
+@contextlib.contextmanager
+def _alone(name: str):
+    """Whether this process is the only one at a job: when several sessions
+    ask for the same one together, the others leave it to the first."""
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    with open(directory / ".refresh.lock", "w") as lock:
+    with open(directory / f".{name}.lock", "w") as lock:
         if fcntl is not None:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                return 0
-        command = [os.environ.get("TOKENCUR_BIN", "tokencur"), "limits", "--json"]
-        if os.environ.get("TOKENCUR_PLANS"):
-            command += ["--plans", os.environ["TOKENCUR_PLANS"]]
-        try:
-            done = subprocess.run(
-                command, capture_output=True, text=True, timeout=120, check=False
-            )
-            json.loads(done.stdout)
-        except (OSError, subprocess.TimeoutExpired, ValueError):
+                yield False
+                return
+        yield True
+
+
+def _tokencur(arguments: list[str], good: tuple[int, ...] = (0,)) -> tuple[str, str]:
+    """The JSON a tokencur command prints, or "" and why there is none."""
+    import subprocess
+
+    command = [os.environ.get("TOKENCUR_BIN", "tokencur"), *arguments]
+    try:
+        done = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=TIMEOUT,
+            check=False,
+        )
+        if done.returncode not in good:
+            said = done.stderr.strip().splitlines()
+            return "", said[-1] if said else f"exit code {done.returncode}"
+        json.loads(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        return "", str(error)
+    return done.stdout, ""
+
+
+def _keep(path: Path, text: str) -> None:
+    """Writes a file in one step, so no reader finds half of it."""
+    written = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    written.write_text(text, encoding="utf-8")
+    written.replace(path)
+
+
+def refresh() -> int:
+    """Runs `tokencur limits --json` into the cache."""
+    arguments = ["limits", "--json"]
+    if os.environ.get("TOKENCUR_PLANS"):
+        arguments += ["--plans", os.environ["TOKENCUR_PLANS"]]
+    with _alone("refresh") as alone:
+        if not alone:
+            return 0
+        figures, _ = _tokencur(arguments)
+        if not figures:
             return 1
-        if done.returncode != 0:
-            return 1
-        written = directory / ".limits.json.tmp"
-        written.write_text(done.stdout, encoding="utf-8")
-        written.replace(directory / "limits.json")
+        _keep(state_dir() / "limits.json", figures)
     return 0
 
 
-def _refresh_in_background() -> None:
+def _refresh_in_background(command: str = "refresh") -> None:
+    import subprocess
+
     subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), "refresh"],
+        [sys.executable, str(Path(__file__).resolve()), command],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -234,6 +289,17 @@ def _measured(figures: dict) -> list[tuple[str, str, dict]]:
     return [(kind, label, w) for kind, label, w in found if isinstance(w, dict)]
 
 
+def _percent(window: dict) -> str:
+    """The share of a limit used: "68%", or "~68%" when an estimate moves it.
+    That is the part of calls to a model without a published price, valued at
+    an older one's (ADR 0025); the provider's own reading holds none."""
+    percent, value = window["percent"], window.get("usage_value") or 0
+    guessed = window.get("usage_value_estimated") or 0
+    read = window.get("percent_of") == "meter_reading"
+    moved = value > 0 and not read and percent * guessed / value >= 0.5
+    return f"{'~' if moved else ''}{percent:.0f}%"
+
+
 def summary(figures: dict, projection: bool = True) -> str:
     """One line: each window's share of its limit and, when the week's
     pace reaches its limit before the reset, when."""
@@ -243,7 +309,7 @@ def summary(figures: dict, projection: bool = True) -> str:
         if window.get("blocked"):
             parts.append(f"{label} at its limit until {_local(window['resets_at'])}")
         elif window.get("percent") is not None:
-            parts.append(f"{label} {window['percent']:.0f}%")
+            parts.append(f"{label} {_percent(window)}")
     line = " · ".join(parts) or "no limit measured yet"
     reaches = ((windows.get("seven_day") or {}).get("projection") or {}).get(
         "reaches_limit_at"
@@ -251,6 +317,178 @@ def summary(figures: dict, projection: bool = True) -> str:
     if projection and reaches:
         line += f" · at this pace the week reaches its limit {_local(reaches)}"
     return line
+
+
+# Budgets
+
+
+def budgets_file() -> Path:
+    """The budgets to alert on. One measure serves every session, so a
+    ``budgets.json`` in a session's own directory is not looked for."""
+    explicit = os.environ.get("TOKENCUR_BUDGETS")
+    if explicit:
+        return Path(explicit).expanduser()
+    config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config) / "tokencur" / "budgets.json"
+
+
+def _kept(path: Path) -> dict:
+    """A JSON object this script keeps; an empty one when there is none."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def refresh_budget() -> int:
+    """Runs `tokencur budget --json` into its cache. When that fails the last
+    figures stay, with what went wrong, since when and the last time."""
+    path = state_dir() / "budget.json"
+    arguments = ["budget", "--json", "--budgets", str(budgets_file())]
+    with _alone("refresh-budget") as alone:
+        if not alone:
+            return 0
+        # 3 and 4 are answers too: an alert crossed, calls without a price.
+        figures, error = _tokencur(arguments, good=(0, 3, 4))
+        answer = {"figures": json.loads(figures) if figures else None}
+        if error:
+            last, now = _kept(path), time.time()
+            since = (last.get("failing") or {}).get("since", now)
+            answer["figures"] = last.get("figures")
+            answer["failing"] = {"since": since, "last": now, "error": error}
+        _keep(path, json.dumps(answer))
+        for marks in (state_dir() / "budget-told").glob("*.json"):
+            if time.time() - marks.stat().st_mtime > 30 * 24 * 3600:
+                marks.unlink(missing_ok=True)
+    return 1 if error else 0
+
+
+def _time_to_measure(now: float) -> bool:
+    """Whether to measure the budgets now, and if so, a mark that it began.
+
+    All the sessions share one measure at most every TOKENCUR_BUDGET_EVERY
+    seconds, and none while another is at it."""
+
+    def when(name: str) -> float:
+        try:
+            return (state_dir() / name).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    began, ended = when(".budget.began"), when("budget.json")
+    rest = max(_number("TOKENCUR_BUDGET_EVERY", 60), BUDGET_REST * (ended - began))
+    # Either way in time: a clock set back must not leave a mark in the future
+    # that nothing is measured until.
+    if abs(now - began) < (rest if ended >= began else LOST):
+        return False
+    (state_dir() / ".budget.began").touch()
+    return True
+
+
+def _news(
+    budgets: list[dict], session: str, told: dict, now: float
+) -> list[tuple[dict, dict]]:
+    """The alerts to tell a session, each after its budget, and ``told``
+    brought up to date. The rules are those of ``news`` in tokencur's
+    budgets.py: an alert is told once, until its period ends or its budget is
+    seen short of it, and of several shares only the highest."""
+
+    def over(until: str | None) -> bool:
+        return until is not None and datetime.fromisoformat(until).timestamp() <= now
+
+    standing = {alert["id"] for budget in budgets for alert in budget["alerts"]}
+    seen = {(b["name"], one) for b in budgets for one in (b["session"], *b["sessions"])}
+    for name, alert in list(told.items()):
+        short = (alert["budget"], alert["session"]) in seen and name not in standing
+        if short or over(alert["until"]):
+            del told[name]
+    fresh = []
+    for budget in budgets:
+        if session not in (budget["session"], *budget["sessions"]):
+            continue
+        new = [
+            alert
+            for alert in budget["alerts"]
+            if alert["session"] in (None, session)
+            and alert["id"] not in told
+            and not over(alert["until"])
+        ]
+        kept = ("budget", "session", "until")
+        told.update({alert["id"]: {k: alert[k] for k in kept} for alert in new})
+        fresh += [(budget, a) for a in new if a["kind"] == "spent"][-1:]
+        fresh += [(budget, a) for a in new if a["kind"] != "spent"]
+    return fresh
+
+
+def _alert_line(budget: dict, alert: dict, measured: str, agent: object) -> str:
+    """An alert as a session, or a subagent of it, reads it. It stays in the
+    conversation, which may be resumed days later, so it says when it was
+    measured; and it states facts only, since what to do about them is for the
+    person to set."""
+    whose = ""
+    if alert["session"]:
+        whose = " for this session" if not agent else " for this agent's session"
+    line = f"Budget alert{whose}, measured {_local(measured)}: {alert['message']}."
+    drew = len(budget["sessions"])
+    if not whose and drew > 1:
+        line += f" {drew} sessions drew on it in the last hour, this one included."
+    return line
+
+
+def _failure(failing: dict | None, marks: dict) -> list[str]:
+    """That the budgets cannot be measured, once per failure that lasts: a
+    session that waits for alerts nobody sends would take it for good news."""
+    if not failing or failing["last"] - failing["since"] < FAILING_SECONDS:
+        return []
+    if marks.get("failing_since") == failing["since"]:
+        return []
+    marks["failing_since"] = failing["since"]
+    since = time.strftime("%a %H:%M", time.localtime(failing["since"]))
+    return [f"Budget alerts are not working since {since}: {failing['error']}"]
+
+
+def budget_alert(data: dict, now: float | None = None) -> dict | None:
+    """What a session has to hear about its budgets, or None.
+
+    It reads the last measure and leaves the next to a process in the
+    background, so it never holds the session up; an alert arrives a minute
+    or so after it was crossed. A subagent hears of the money too, since it
+    spends it, and once more: it does not see what the main thread was told.
+    """
+    event, session = data.get("hook_event_name"), data.get("session_id")
+    if event not in BUDGET_EVENTS or not session or not budgets_file().is_file():
+        return None
+    now, agent = now or time.time(), data.get("agent_id")
+    directory = state_dir() / "budget-told"
+    directory.mkdir(parents=True, exist_ok=True)
+    if _time_to_measure(now):
+        _refresh_in_background("refresh-budget")
+    measured = _kept(state_dir() / "budget.json")
+    who = f"{session}_{agent}" if agent else session
+    path = directory / (re.sub(r"[^A-Za-z0-9_-]", "_", who) + ".json")
+    marks = {"told": {}, **_kept(path)}
+    before, lines = json.dumps(marks), []
+    if figures := measured.get("figures"):
+        lines = [
+            _alert_line(budget, alert, figures["now"], agent)
+            for budget, alert in _news(figures["budgets"], session, marks["told"], now)
+            if alert["kind"] == "spent" or not agent
+        ]
+    if not agent:
+        lines += _failure(measured.get("failing"), marks)
+    if (after := json.dumps(marks)) != before:
+        # Before telling: an alert that cannot be marked as told would come
+        # back on every call.
+        _keep(path, after)
+    if not lines:
+        return None
+    notice = "\n".join(f"[tokencur] {line}" for line in lines)
+    answer = {
+        "hookSpecificOutput": {"hookEventName": event, "additionalContext": notice}
+    }
+    # The conversation does not show what is added for the model to read.
+    return answer if agent else {**answer, "systemMessage": notice}
 
 
 # Commands
@@ -333,6 +571,9 @@ def session_start(data: dict, now: float | None = None) -> dict | None:
 
 
 def _claude_running() -> bool:
+    import shutil
+    import subprocess
+
     pgrep = shutil.which("pgrep")
     if pgrep is None:
         return True
@@ -341,6 +582,9 @@ def _claude_running() -> bool:
 
 
 def _notify(title: str, body: str) -> None:
+    import shutil
+    import subprocess
+
     sender = shutil.which("notify-send")
     if sender:
         command = [sender, "-u", "critical", "-a", "tokencur", title, body]
@@ -377,9 +621,12 @@ def watch(running=_claude_running, notify=_notify, measure=refresh) -> int:
     return 0
 
 
+BACKGROUND = {"refresh": refresh, "refresh-budget": refresh_budget, "watch": watch}
+
+
 def _stdin_json() -> dict:
-    try:
-        data = json.load(sys.stdin)
+    try:  # as bytes: it comes in UTF-8 whatever this machine's encoding is
+        data = json.loads(sys.stdin.buffer.read())
     except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
@@ -397,16 +644,26 @@ def main(argv: list[str] | None = None) -> int:
     elif command == "session-end":
         data = _stdin_json()
         _log("end", data, data.get("reason", ""))
+    elif command == "budget-alert":
+        try:
+            notice = budget_alert(_stdin_json())
+        except Exception as error:
+            # A budget must never cost a session its work: exit 0, and the
+            # reason for whoever looks at Claude Code's debug log.
+            print(f"tokencur budget-alert: {error!r}", file=sys.stderr)
+            return 0
+        if notice is not None:
+            print(json.dumps(notice))
     elif command == "context" and len(args) == 2:
         try:
             print(context_report(args[1]))
         except LookupError as error:
             print(error, file=sys.stderr)
             return 1
-    elif command in ("refresh", "watch"):
+    elif command in BACKGROUND:
         if hasattr(os, "nice"):
             os.nice(19)  # background work: never compete with the sessions
-        return refresh() if command == "refresh" else watch()
+        return BACKGROUND[command]()
     else:
         print(__doc__, file=sys.stderr)
         return 2

@@ -17,11 +17,13 @@ import json
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from tokencur import (
     __version__,
+    budget_watch,
+    budgets,
     doctor,
     ledger,
     limits,
@@ -186,6 +188,66 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.set_defaults(handler=_limits)
 
+    cap = commands.add_parser(
+        "budget",
+        help="what each budget has spent, its pace and the alerts it crossed",
+        epilog="Exit code: 0 no alert crossed; 3 an alert crossed; 4 none "
+        "crossed, but some calls have no price, not even an estimated one, and "
+        "are not counted; 1 error; 2 bad arguments.",
+    )
+    cap.add_argument(
+        "--budgets",
+        type=Path,
+        metavar="FILE",
+        help="the budgets, as JSON (default: ./budgets.json, else "
+        "~/.config/tokencur/budgets.json)",
+    )
+    cap.add_argument(
+        "--session",
+        metavar="ID",
+        help="instead of a file, one session: its id or how it starts",
+    )
+    cap.add_argument(
+        "--usd", type=_positive, metavar="AMOUNT", help="what --session may spend"
+    )
+    cap.add_argument(
+        "--alerts",
+        type=_shares,
+        metavar="SHARES",
+        help="with --session, the shares that alert before the amount is spent "
+        "(default: 0.7,0.9)",
+    )
+    cap.add_argument(
+        "--context",
+        type=int,
+        metavar="TOKENS",
+        help="with --session, also alert when its calls read this much context",
+    )
+    cap.add_argument(
+        "--json", action="store_true", help="print the figures as JSON, for scripts"
+    )
+    cap.add_argument(
+        "--watch",
+        action="store_true",
+        help="wait, and print each alert once as it is crossed; ends when the "
+        "logs go quiet and no session is open",
+    )
+    cap.add_argument(
+        "--every",
+        type=_positive,
+        default=60,
+        metavar="SECONDS",
+        help="with --watch, how often to look at the logs (default: 60)",
+    )
+    cap.add_argument(
+        "--idle",
+        type=_positive,
+        default=30,
+        metavar="MINUTES",
+        help="with --watch, how long the logs are quiet before it ends (default: 30)",
+    )
+    cap.set_defaults(handler=_budget)
+
     check = commands.add_parser(
         "doctor",
         help="check log formats, the ledger and pricing (read-only)",
@@ -206,6 +268,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         getattr(args, "fx_rate", None) is None
     ):
         parser.error("--currency and --fx-rate go together")
+    if args.command == "budget":
+        if (args.session is None) != (args.usd is None):
+            parser.error("--session and --usd go together")
+        if args.session is None and (args.alerts or args.context is not None):
+            parser.error(
+                "--alerts and --context go with --session: a file sets its own"
+            )
+        if args.session is not None and args.budgets is not None:
+            parser.error("--session is a budget of its own: not with --budgets")
     try:
         return args.handler(args)
     except (ledger.LedgerError, ConfigError, outcomes.OutcomesError) as exc:
@@ -229,6 +300,10 @@ def _positive(text: str) -> float:
     if not value > 0:
         raise argparse.ArgumentTypeError(f"must be above 0: {text!r}")
     return value
+
+
+def _shares(text: str) -> list[float]:
+    return [_positive(share) for share in text.split(",")]
 
 
 def _charges(args: argparse.Namespace) -> list:
@@ -404,6 +479,55 @@ def _limits(args: argparse.Namespace) -> int:
     if broken:
         print(f"warning: {'; '.join(broken)} (see `tokencur doctor`)", file=sys.stderr)
     return 0
+
+
+def _budget(args: argparse.Namespace) -> int:
+    source = ""
+    if args.session is not None:
+        entry = {"period": "session", "session": args.session, "usd": args.usd}
+        entry |= {"alerts": args.alerts} if args.alerts else {}
+        entry |= {"context": args.context} if args.context is not None else {}
+        chosen = [budgets.parse_budget("session", entry, "this budget", Path())]
+    else:
+        path = budgets.budgets_path(args.budgets)
+        if path is None or not path.is_file():
+            _fail(
+                f"{path} does not exist"
+                if path
+                else "no budgets yet: put them in ~/.config/tokencur/budgets.json "
+                "(the README shows how), or pass --session ID --usd AMOUNT"
+            )
+            return 1
+        chosen = budgets.load_budgets(path)
+        source = home_relative(path.absolute())
+    if args.watch:
+        return _budget_watch(chosen, args)
+    usage = budgets.load_usage(chosen)
+    if usage.extent(budgets.Scope()) is None:
+        _fail(_NOTHING)
+        return 1
+    now = datetime.now(UTC)
+    statuses = budgets.measure(chosen, usage, now)
+    if args.session is not None and not statuses[0].matched:
+        _fail(f"no call on record of a session that starts with {args.session!r}")
+        return 1
+    if args.json:
+        print(json.dumps(budgets.as_dict(statuses, now, source), indent=2))
+    else:
+        print(budgets.render(statuses, now, source))
+    return budgets.exit_code(alert for s in statuses for alert in s.alerts)
+
+
+def _budget_watch(chosen: list[budgets.Budget], args: argparse.Namespace) -> int:
+    told = []
+    try:
+        for alert in budget_watch.watch(chosen, args.every, args.idle * 60):
+            told.append(alert)
+            line = json.dumps(budgets.alert_dict(alert)) if args.json else alert.message
+            print(line, flush=True)  # read as it comes, through a pipe too
+    except KeyboardInterrupt:
+        pass  # how a person ends a watch
+    return budgets.exit_code(told)
 
 
 def _observatory(args: argparse.Namespace) -> int:
