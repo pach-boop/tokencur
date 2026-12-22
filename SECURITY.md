@@ -73,9 +73,13 @@
   (ADR 0019). Deleting it only costs one full read of the logs.
 - **Network**: none at runtime, with one exception: in a partial clone,
   git downloads the past versions of the pricing snapshot that
-  `tokencur prices` asks for. Three scripts go online when you run them:
+  `tokencur prices` asks for. Six scripts go online when you run them:
   `scripts/update_pricing_snapshot.py` downloads the LiteLLM price database
-  (also run by the daily price-watch action);
+  and `scripts/price_page_watch.py` Anthropic's public pricing page (the
+  daily price-watch action runs both); `scripts/validate_focus.py` and
+  `scripts/focus_watch.py` download the FOCUS rules from GitHub (CI and the
+  weekly focus-watch action run them). The two watches also keep an issue
+  on GitHub through `gh`, unless given `--dry-run`.
   `scripts/fetch_runpod_billing.py` downloads your RunPod billing history
   (pods and network volumes) from api.runpod.io, sending the API key only
   in the Authorization header and never writing it; and `scripts/fetch_github_ci.py` lists one GitHub Actions workflow's
@@ -100,9 +104,9 @@
 
 The main data-integrity risk is a wrong rate in the vendored price
 snapshot, which is third-party, community-maintained data. Mitigations: a
-curated card that wins over the snapshot, retention of retired models at
-their last known rate, and the test suite running before any refresh is
-committed.
+curated card that wins over the snapshot, a daily comparison of that card
+with Anthropic's own pricing page, retention of retired models at their last
+known rate, and the test suite running before any refresh is committed.
 
 ## Verifying a release
 

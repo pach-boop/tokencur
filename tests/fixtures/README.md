@@ -13,6 +13,18 @@ against an official FOCUS dataset (note: the sample targets FOCUS 1.0; tokencur
 exports 1.3, which adds columns such as `InvoiceId`, `ServiceSubcategory` and
 `ServiceProviderName`).
 
+## pricing-page/
+
+`anthropic-2026-12-21.md` is a small excerpt of
+[Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing),
+in the markdown the site serves at the same address with `.md` added, as it
+was on 2026-12-21: 9 of the 24 rows of the model table, with two of its
+footnotes, and 2 rows of the batch table. Each line is copied unchanged; they
+collect what the parser has to read past (links, footnote marks, notes after a
+name, a model on two rows).
+
+Used by `tests/test_price_page_watch.py`, which never goes online.
+
 ## logs/ and golden/
 
 `logs/` holds synthetic agent logs with the key structure each agent's

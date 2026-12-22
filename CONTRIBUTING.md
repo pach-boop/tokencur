@@ -104,8 +104,19 @@ The curated card in [`pricing.py`](src/tokencur/pricing.py) wins over the
 LiteLLM snapshot. Edit it only with a public source and a date in the
 comment. When a curated price moves, do not overwrite it: add the old rate
 to `RATE_CARD_HISTORY` with the first day of the new price, so past calls
-keep the rate they had. The snapshot is refreshed by the price-watch action; do not
+keep the rate they had. A rate that never applied is not a move: declare it in
+`RATE_CARD_CORRECTIONS` (ADR 0011). A model priced by prompt length holds its
+second set of rates, for prompts over `LONG_PROMPT_TOKENS`, in `long_prompt`.
+The snapshot is refreshed by the price-watch action; do not
 hand-edit `litellm_snapshot.json`, run `scripts/update_pricing_snapshot.py`.
+
+The same action reads Anthropic's own pricing page every day
+(`scripts/price_page_watch.py`, ADR 0025) and keeps one issue, labelled
+`price-page-watch`, saying how the card differs from it: a model the card
+lacks, a rate that is not the page's, or a row the script could not read. It
+never edits the card. Once the card follows, the next run closes the issue.
+`python scripts/price_page_watch.py --dry-run` prints the same report without
+touching issues.
 
 ## Pull requests
 
