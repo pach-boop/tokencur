@@ -210,6 +210,52 @@ def test_a_resource_has_a_type_and_no_made_up_name(rows):
     assert all(row["ResourceId"] for row in _of(rows, CREDITS))
 
 
+def test_a_sub_account_the_source_names_is_exported(rows):
+    """SubAccountId "MUST NOT be null when a charge is related to a sub
+    account": a project directory, a workspace, an OpenAI project."""
+    for row in rows:
+        assert row["SubAccountName"] == row["SubAccountId"]
+        assert (row["SubAccountType"] == "") == (row["SubAccountId"] == "")
+    assert {
+        (row["SubAccountId"], row["SubAccountType"]) for row in _of(rows, REPORTS)
+    } == {
+        ("wrkspc_fixture01", "Workspace"),
+        ("proj_fixture01", "Project"),
+        ("", ""),  # the report does not say
+    }
+    assert {row["SubAccountId"] for row in _of(rows, FEES, CREDITS)} == {""}
+
+
+def test_who_made_the_requests_is_exported_when_a_report_says(rows):
+    """PrincipalId and CredentialId "MUST NOT be null" when the source
+    publishes an identifier, "neither column repeats the other's value", and
+    RequesterDetails has an entry for each, with its type."""
+    named = {
+        (row["PrincipalId"], row["CredentialId"], row["RequesterDetails"])
+        for row in _of(rows, REPORTS)
+    }
+    arn = "arn:aws:iam::000000000000:role/fixture"
+    assert named == {
+        ("user_fixture01", "apikey_fixture01", _who("User", "API Key")),
+        ("svac_fixture01", "", _who("Service Account")),
+        # A key nobody is behind is the principal itself.
+        ("apikey_fixture02", "", _who("API Key")),
+        (arn, "", _who("Federated Identity")),
+        ("", "", ""),
+    }
+    for row in _of(rows, USAGE, FEES, CREDITS):  # the logs name nobody
+        assert row["PrincipalId"] == row["CredentialId"] == ""
+        assert row["RequesterDetails"] == ""
+
+
+def _who(*kinds: str) -> str:
+    entries = zip(("Principal", "Credential"), kinds, strict=False)
+    return json.dumps(
+        [{"key": key, "value": {"Type": kind}} for key, kind in entries],
+        separators=(",", ":"),
+    )
+
+
 def test_the_region_a_source_states_is_exported(rows):
     """RegionId "MUST NOT be null when a resource or service is operated in
     or managed from a distinct region": US-only inference is."""

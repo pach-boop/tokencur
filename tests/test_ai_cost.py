@@ -198,6 +198,24 @@ def test_a_us_only_line_names_its_region(tmp_path):
     ]
 
 
+def test_a_line_split_by_claude_ai_project_names_it_as_its_sub_account(tmp_path):
+    """What an Enterprise organization has instead of workspaces."""
+    report = json.loads(ANALYTICS.read_text(encoding="utf-8"))
+    page = report.get("response", report)
+    group = page["data"][0]["group"]
+    group["workspace_id"], group["claude_project_id"] = None, "claude_proj_fixture01"
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(page), encoding="utf-8")
+
+    row = next(charge_rows(ai_cost.iter_anthropic(path)))
+
+    assert (row["SubAccountId"], row["SubAccountName"], row["SubAccountType"]) == (
+        "claude_proj_fixture01",
+        "claude_proj_fixture01",
+        "Project",
+    )
+
+
 def test_import_keeps_ai_cost_once(capsys):
     assert cli.main(["import", "anthropic-cost", str(LEGACY)]) == 0
     assert "3 billed charges (3 new), $3.84 from Anthropic" in capsys.readouterr().out

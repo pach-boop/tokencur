@@ -126,11 +126,11 @@ FOCUS_COLUMNS = [
 ]
 
 # Columns for features no tokencur source has: cost allocation, zones,
-# capacity reservations, commitment discounts and programs,
-# contract commitments, tags, and the requester of a charge (1.5's
-# principal and credential: the logs name no user or API key, and an
-# identifier tokencur made up would reference nothing at the provider).
-# They are exported as explicit nulls
+# capacity reservations, commitment discounts and programs, contract
+# commitments and tags. And for who made a request (1.5's principal and
+# credential), which only a cost report split by it says (see _requester):
+# the logs name no user or API key, and an identifier tokencur made up would
+# reference nothing at the provider. They are exported as explicit nulls
 # rather than left out: the Foundation's validator checks a column's type
 # even where its feature does not apply, and a fixed set of columns loads
 # more easily.
@@ -169,7 +169,28 @@ _US_REGION: dict[str, str | None] = {"RegionId": "us", "RegionName": "US"}
 
 # Sources whose charges draw down credits bought beforehand. What was
 # billed is the purchase of those credits, which their bills leave out.
+# RunPod invoices some enterprise accounts afterwards instead, and its bill
+# does not say which kind an account is: a stated limit of the export.
 _PREPAID_SOURCES = frozenset({"runpod"})
+
+# Which field of a cost report line names a sub account, and its type: a
+# Console workspace, an OpenAI project, a claude.ai project.
+_SUB_ACCOUNT_FIELDS = (
+    ("workspace_id", "Workspace"),
+    ("project_id", "Project"),
+    ("claude_project_id", "Project"),
+)
+
+# What kind of identity an id in a cost report names, by how it starts:
+# "user_…", "svac_…" or "apikey_…" at Anthropic, "user-…" at OpenAI,
+# "user:…" or "serviceAccount:…" from Google Cloud. Other cloud identities,
+# an AWS role for one, start in ways of their own.
+_IDENTITY_TYPES = (
+    ("user", "User"),
+    ("svac_", "Service Account"),
+    ("serviceAccount:", "Service Account"),
+    ("apikey_", "API Key"),
+)
 
 # What a billed charge's unit meters, for SkuMeter.
 _METER_BY_UNIT = {"Hours": "time", "GB": "disk", "Requests": "requests"}
@@ -385,7 +406,8 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
     (ADR 0020), each a resource with its provider's id. Anthropic's and
     OpenAI's are AI and Machine Learning rows, one SKU per model or line
     item (ADR 0018), and no resource: a model is what was used, not
-    something the account has.
+    something the account has. A report split by workspace, project, user or
+    API key names them in their own columns.
     """
     for c in charges:
         start, end = parse_timestamp(c.period_start), parse_timestamp(c.period_end)
@@ -406,6 +428,7 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
         prepaid = c.source in _PREPAID_SOURCES
         ai = c.source in ai_cost.SOURCES  # AI model usage, not compute
         details, region = None, _NO_REGION
+        fields = ai_cost.fields_of(c) if ai else {}
         if ai:
             sku = f"{c.source}/{c.resource_id}"
             line = ai_cost.dimensions(c)
@@ -413,7 +436,7 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
             category, subcategory = "AI and Machine Learning", "Generative AI"
             if c.resource_type == "AI model":
                 details = _to_json(_model_properties(c.resource_id))
-            if "inference_geo=us" in line.split(";"):
+            if fields.get("inference_geo") == "us":
                 region = _US_REGION
         elif c.resource_type == "network volume":
             sku = f"{c.source}/network-volume/{unit}"
@@ -474,10 +497,53 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
             "SkuMeter": f"{c.resource_type} {_METER_BY_UNIT.get(c.unit, unit)}",
             "SkuPriceDetails": details,
             "SkuPriceId": sku_price,
-            "SubAccountId": None,
-            "SubAccountName": None,
-            "SubAccountType": None,
+            **_sub_account(fields),
+            **_requester(fields),
         }
+
+
+def _sub_account(fields: Mapping[str, str]) -> dict[str, str | None]:
+    """The workspace or project a cost report line names, if any. The
+    reports give its id only, and FOCUS wants a name with every id."""
+    account, kind = next(
+        ((fields[key], kind) for key, kind in _SUB_ACCOUNT_FIELDS if key in fields),
+        (None, None),
+    )
+    return {
+        "SubAccountId": account,
+        "SubAccountName": account,
+        "SubAccountType": kind,
+    }
+
+
+def _requester(fields: Mapping[str, str]) -> dict[str, str | None]:
+    """Who a cost report line says made the requests, if anyone.
+
+    FOCUS tells the principal, the identity that has access, from the
+    credential it came with. An API key is the credential of the user or
+    service account behind it. With nobody behind it the key is the
+    principal, and no credential: neither column repeats the other.
+    """
+    principal = fields.get("actor") or fields.get("user_id")
+    credential = fields.get("api_key_id")
+    if credential == principal:
+        credential = None
+    details = []
+    if principal:
+        kinds = (kind for start, kind in _IDENTITY_TYPES if principal.startswith(start))
+        details.append(("Principal", next(kinds, "Federated Identity")))
+    if credential:
+        details.append(("Credential", "API Key"))
+    return {
+        "PrincipalId": principal,
+        "CredentialId": credential,
+        # The reports' names and e-mail addresses are never read.
+        "RequesterDetails": _to_json(
+            [{"key": key, "value": {"Type": kind}} for key, kind in details]
+        )
+        if details
+        else None,
+    }
 
 
 def unpriced_models(records: Iterable[UsageRecord]) -> dict[str, int]:
@@ -654,8 +720,8 @@ def _model_properties(model: str) -> dict[str, str]:
     return ({"ModelDeveloper": developer} if developer else {}) | {"ModelId": model}
 
 
-def _to_json(properties: dict[str, str]) -> str:
-    return json.dumps(properties, separators=(",", ":"))
+def _to_json(value: object) -> str:
+    return json.dumps(value, separators=(",", ":"))
 
 
 def _floor_hour(moment: datetime) -> datetime:
