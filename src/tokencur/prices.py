@@ -27,7 +27,14 @@ from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
-from tokencur.pricing import AS_OF, RATE_CARD, SOURCE
+from tokencur.pricing import (
+    AS_OF,
+    LONG_PROMPT,
+    RATE_CARD,
+    RATE_CARD_PROXIES,
+    SHORT_PROMPT,
+    SOURCE,
+)
 
 DEFAULT_OUTPUT = Path("docs") / "prices"
 SNAPSHOT_REL = "src/tokencur/pricing_data/litellm_snapshot.json"
@@ -230,16 +237,31 @@ def price_changes(
 
 
 def curated_card() -> list[dict]:
-    """The hand-maintained Anthropic rates, as display rows (USD/MTok)."""
-    return [
-        {
-            "model": model,
-            "input": rates.input,
-            "output": rates.output,
-            "cache_read": rates.cache_read,
-        }
-        for model, rates in RATE_CARD.items()
-    ]
+    """The hand-maintained rates, as display rows (USD/MTok): one per
+    price, so a model priced by prompt length has two. ``note`` says what
+    a row's price needs said: which prompts pay it, or that it is not a
+    published price at all."""
+    rows = []
+    for model, rates in RATE_CARD.items():
+        prices = [("", rates)]
+        if rates.long_prompt is not None:
+            prices = [
+                (f"prompts {SHORT_PROMPT}", rates),
+                (f"prompts {LONG_PROMPT}", rates.long_prompt),
+            ]
+        elif model in RATE_CARD_PROXIES:
+            prices = [(f"no published price: {RATE_CARD_PROXIES[model]} rates", rates)]
+        rows += [
+            {
+                "model": model,
+                "note": note,
+                "input": price.input,
+                "output": price.output,
+                "cache_read": price.cache_read,
+            }
+            for note, price in prices
+        ]
+    return rows
 
 
 def snapshot_meta() -> dict:
@@ -269,8 +291,9 @@ def _delta_arrow(old: float, new: float) -> str:
 
 def _card_table(rows: list[dict]) -> str:
     body = "".join(
-        f"<tr><td>{r['model']}</td>"
-        f"<td>{_usd(r['input'])}</td>"
+        f"<tr><td>{r['model']}"
+        + (f'<span class="note">{r["note"]}</span>' if r["note"] else "")
+        + f"</td><td>{_usd(r['input'])}</td>"
         f"<td>{_usd(r['output'])}</td>"
         f"<td>{_usd(r['cache_read'])}</td></tr>"
         for r in rows
@@ -350,6 +373,7 @@ table {{ border-collapse:collapse; width:100%; font-size:.86rem; margin-top:6px 
 th,td {{ text-align:left; padding:6px 12px 6px 0; border-bottom:1px solid var(--grid); font-variant-numeric:tabular-nums }}
 th {{ color:var(--muted); font-weight:500 }}
 td:first-child {{ font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:.82rem }}
+.note {{ display:block; color:var(--muted); font:.76rem/1.4 system-ui,-apple-system,"Segoe UI",sans-serif }}
 .timeline {{ list-style:none; padding:0; display:flex; flex-direction:column; gap:14px }}
 .timeline li {{ display:grid; grid-template-columns:130px 1fr; gap:14px; padding-bottom:14px; border-bottom:1px solid var(--grid) }}
 .when {{ display:flex; flex-direction:column }}
@@ -371,7 +395,9 @@ they moved. Prices in USD per million tokens (MTok).</p>
 
 <h2>Curated rates — Anthropic (the layer that wins)</h2>
 <p class="muted">Hand-maintained and sourced, as of {AS_OF}. Cache reads are 0.1× input
-(0.05× on Opus 5.5 and Sonnet 5.5, 0.025× on Fable and Mythos 5.1 and 5.2); writes 1.25× (5-min) / 2× (1-hour).</p>
+(0.05× on Opus and Sonnet 5.5 and 5.6, 0.025× on Fable and Mythos 5.1 and 5.2); writes 1.25× (5-min) / 2× (1-hour).
+A model priced by prompt length has a row per price; the length counts every input token,
+cache reads and writes included.</p>
 {_card_table(rows)}
 
 <h2>Extended coverage</h2>

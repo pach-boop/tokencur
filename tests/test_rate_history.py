@@ -18,7 +18,7 @@ After an intended change, rewrite the record and review its diff:
 import importlib.util
 import json
 import os
-from dataclasses import fields, replace
+from dataclasses import astuple, replace
 from datetime import date
 from itertools import pairwise
 from pathlib import Path
@@ -38,8 +38,15 @@ update = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(update)
 
 
-def _rates(rates: ModelRates) -> dict[str, float]:
-    return {f.name: round(getattr(rates, f.name), 6) for f in fields(ModelRates)}
+KINDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+
+
+def _rates(rates: ModelRates) -> dict:
+    """Rates as data; the price for long prompts only where there is one."""
+    figures: dict = {kind: round(getattr(rates, kind), 6) for kind in KINDS}
+    if rates.long_prompt is not None:
+        figures["long_prompt"] = _rates(rates.long_prompt)
+    return figures
 
 
 def _card_state() -> dict:
@@ -103,6 +110,28 @@ def test_the_curated_card_matches_its_record():
         "the curated card changed; if intended, rerun with "
         "TOKENCUR_UPDATE_GOLDEN=1 and review the diff"
     )
+
+
+def test_the_record_holds_every_price_of_the_card():
+    """A field added to ModelRates and not to the record would leave
+    those prices free to change unseen."""
+    for model, state in _card_state().items():
+        rates = pricing.RATE_CARD[model]
+        held = dict(state["current"])
+        long_prompt = held.pop("long_prompt", None)
+        assert list(held.values()) == pytest.approx(astuple(rates)[: len(KINDS)])
+        assert (long_prompt is None) == (rates.long_prompt is None)
+        assert len(astuple(rates)) == len(KINDS) + 1
+
+
+def test_the_price_for_long_prompts_cannot_be_overwritten_either():
+    before = _card_state()
+    after = json.loads(json.dumps(before))
+    after["claude-haiku-5-5"]["current"]["long_prompt"]["input"] = 0.4
+
+    problems = _violations(before, after, pricing.RATE_CARD_CORRECTIONS)
+
+    assert [p.split(":")[0] for p in problems] == ["claude-haiku-5-5"]
 
 
 def test_curated_history_is_dated_in_order_and_records_real_moves():

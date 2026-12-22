@@ -49,6 +49,23 @@
   },
   "history": []
  },
+ "claude-haiku-5-5": {
+  "current": {
+   "cache_read": 0.01,
+   "cache_write_1h": 0.2,
+   "cache_write_5m": 0.125,
+   "input": 0.1,
+   "long_prompt": {
+    "cache_read": 0.05,
+    "cache_write_1h": 1.0,
+    "cache_write_5m": 0.625,
+    "input": 0.5,
+    "output": 2.5
+   },
+   "output": 0.5
+  },
+  "history": []
+ },
  "claude-mythos-5": {
   "current": {
    "cache_read": 1.0,

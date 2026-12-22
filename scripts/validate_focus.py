@@ -4,7 +4,8 @@ Exports one FOCUS 1.5 CSV holding these datasets and runs
 ``focus-validator`` against the 1.4 rules (see below):
 
 - hand-built records for edge dates (a December charge, whose billing
-  period ends in the next year), and
+  period ends in the next year) and for a model priced by prompt length,
+  one call on each side of the threshold, and
 - the golden fixture logs parsed by the real Claude Code, Codex and Kimi
   ingesters: synthetic real-shaped logs (``tests/fixtures/logs``) and
   real logs redacted to usage metadata (``tests/fixtures/logs-real``),
@@ -120,6 +121,19 @@ def _synthetic_records() -> list[UsageRecord]:
             model="kimi-k2-0711-preview",
             source="kimi-code",
             **base,
+        ),
+        *(
+            UsageRecord(
+                timestamp="2026-12-01T10:00:00.000Z",
+                workspace="ws-a",
+                session_id="s4",
+                model="claude-haiku-5-5",
+                source="claude-code",
+                price_modifiers=modifiers,
+                **{**base, "cache_read_tokens": cached},
+            )
+            for cached in (9_000, 150_000)
+            for modifiers in ("", "batch")
         ),
     ]
 

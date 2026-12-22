@@ -1,7 +1,19 @@
+from dataclasses import replace
+
 import pytest
 
-from tokencur.pricing import rates_for, record_cost_usd
-from tokencur.records import UsageRecord
+from tokencur.pricing import (
+    LONG_PROMPT,
+    SHORT_PROMPT,
+    prompt_tier,
+    rates_for,
+    rates_for_call,
+    rates_for_record,
+    record_cost_usd,
+    record_day,
+    with_modifiers,
+)
+from tokencur.records import LONG_PROMPT_TOKENS, UsageRecord
 
 
 def _record(model: str) -> UsageRecord:
@@ -131,12 +143,16 @@ def test_curated_card_agrees_with_the_community_snapshot():
 
     from tokencur.pricing import _DATE_SUFFIX, RATE_CARD, _snapshot_rates
 
+    def listed(rates) -> tuple:
+        # The snapshot holds one price per model: the one for short prompts.
+        return astuple(rates.at_length(long_prompt=False))[:5]
+
     disagreements = []
     for name, snapshot in _snapshot_rates().items():
         curated = RATE_CARD.get(_DATE_SUFFIX.sub("", name))
-        if curated and astuple(curated) != pytest.approx(astuple(snapshot)):
+        if curated and listed(curated) != pytest.approx(listed(snapshot)):
             disagreements.append(
-                f"{name}: card {astuple(curated)} vs snapshot {astuple(snapshot)}"
+                f"{name}: card {listed(curated)} vs snapshot {listed(snapshot)}"
             )
 
     assert not disagreements, "\n".join(disagreements)
@@ -156,8 +172,6 @@ def test_a_call_is_valued_at_the_rate_in_force_on_its_day():
 
 
 def test_history_is_revalued_through_record_cost():
-    from dataclasses import replace
-
     record = replace(
         _record("gemini-robotics-er-2-streaming-preview"),
         output_tokens=0,
@@ -187,9 +201,119 @@ def test_request_options_scale_every_rate(modifiers, factor):
     """Anthropic's published multipliers: fast mode 2x (Opus 5.5 $8/$40),
     US-only inference 1.1x on every category, Batch API 0.5x; cache
     multipliers stack on top of them."""
-    from dataclasses import replace
-
     record = replace(_record("claude-opus-5-5"), price_modifiers=modifiers)
     standard = 4 + 20 + 0.20 + 5 + 8  # 1M tokens of each kind at list
 
     assert record_cost_usd(record) == pytest.approx(standard * factor)
+
+
+# Claude Haiku 5.5, as Anthropic's pricing page lists it: "for prompts up
+# to 100,000 tokens" and "for prompts over 100,000 tokens". Input, output,
+# cache read, 5-minute and 1-hour cache write, in USD per million tokens.
+HAIKU_5_5_SHORT = (0.10, 0.50, 0.01, 0.125, 0.20)
+HAIKU_5_5_LONG = (0.50, 2.50, 0.05, 0.625, 1.00)
+
+
+def _haiku(input=0, output=0, read=0, write_5m=0, write_1h=0, modifiers=""):
+    return UsageRecord(
+        timestamp="2026-12-01T10:00:00.000Z",
+        workspace="w",
+        session_id="s",
+        model="claude-haiku-5-5",
+        input_tokens=input,
+        output_tokens=output,
+        cache_read_tokens=read,
+        cache_write_5m_tokens=write_5m,
+        cache_write_1h_tokens=write_1h,
+        price_modifiers=modifiers,
+    )
+
+
+def _tier(record: UsageRecord) -> str:
+    long_prompt = record.prompt_tokens > LONG_PROMPT_TOKENS
+    return prompt_tier(record.model, record_day(record), long_prompt)
+
+
+def _figures(rates) -> tuple:
+    return (
+        rates.input,
+        rates.output,
+        rates.cache_read,
+        rates.cache_write_5m,
+        rates.cache_write_1h,
+    )
+
+
+@pytest.mark.parametrize(
+    ("prompt", "tier", "figures"),
+    [
+        (1, SHORT_PROMPT, HAIKU_5_5_SHORT),
+        (LONG_PROMPT_TOKENS, SHORT_PROMPT, HAIKU_5_5_SHORT),  # "up to": included
+        (LONG_PROMPT_TOKENS + 1, LONG_PROMPT, HAIKU_5_5_LONG),
+        (900_000, LONG_PROMPT, HAIKU_5_5_LONG),
+    ],
+)
+def test_haiku_5_5_is_priced_by_prompt_length(prompt, tier, figures):
+    record = _haiku(input=prompt, output=1)
+
+    assert _tier(record) == tier
+    assert _figures(rates_for_record(record)) == pytest.approx(figures)
+
+
+@pytest.mark.parametrize("kind", ["input", "read", "write_5m", "write_1h"])
+def test_every_input_token_counts_towards_the_prompt_length(kind):
+    """Anthropic: the length "counts all of its input tokens, including
+    cache reads and cache writes". Output is not part of the prompt."""
+    long = _haiku(**{"input": 1, "output": 1, kind: LONG_PROMPT_TOKENS + 1})
+    wordy = _haiku(input=1, output=5 * LONG_PROMPT_TOKENS)
+
+    assert _tier(long) == LONG_PROMPT
+    assert _tier(wordy) == SHORT_PROMPT
+
+
+def test_the_whole_call_pays_the_price_its_length_picks():
+    """Not only the tokens past the threshold: "a request over the
+    threshold pays the higher prices even when part of its prompt is a
+    cache hit"."""
+    record = _haiku(input=1_000, output=2_000, read=99_000, write_1h=1_000)
+
+    assert record_cost_usd(record) == pytest.approx(
+        (1_000 * 0.50 + 2_000 * 2.50 + 99_000 * 0.05 + 1_000 * 1.00) / 1_000_000
+    )
+
+
+@pytest.mark.parametrize(
+    ("modifiers", "input", "output"),
+    [("batch", 0.25, 1.25), ("us", 0.55, 2.75), ("batch+us", 0.275, 1.375)],
+)
+def test_request_options_stack_on_the_price_for_long_prompts(modifiers, input, output):
+    """The page prices a long Haiku 5.5 batch request at $0.25/$1.25 and
+    applies the US-only 1.1x "to the higher prices" too."""
+    rates = rates_for_record(_haiku(input=150_000, output=1, modifiers=modifiers))
+
+    assert (rates.input, rates.output) == pytest.approx((input, output))
+    # In either order: the options scale both prices of a card entry.
+    entry = with_modifiers(rates_for("claude-haiku-5-5"), modifiers)
+    assert entry.at_length(long_prompt=True) == rates
+
+
+def test_a_model_with_one_price_has_it_at_any_length():
+    for model in ("claude-opus-5-6", "claude-haiku-4-5", "gpt-5.3-codex"):
+        long = rates_for_call(model, long_prompt=True)
+        assert long is rates_for(model)
+        assert prompt_tier(model, None, True) == ""
+
+
+def test_rates_need_no_record_in_hand():
+    """The four things a price depends on are enough to look it up, so a
+    sum of calls alike in all four can be valued."""
+    from datetime import date
+
+    day = date(2026, 12, 1)
+    for prompt in (LONG_PROMPT_TOKENS, LONG_PROMPT_TOKENS + 1):
+        for modifiers in ("", "us"):
+            record = _haiku(input=prompt, modifiers=modifiers)
+            assert rates_for_call(
+                record.model, day, modifiers, prompt > LONG_PROMPT_TOKENS
+            ) == rates_for_record(record)
+    assert rates_for_call("some-future-model", day, "us", True) is None

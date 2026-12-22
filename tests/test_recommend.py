@@ -135,3 +135,22 @@ def test_rightsizing_covers_the_current_claude_lineup():
     # $4 + $20 on Opus 5.5 vs $2 + $10 on Sonnet 5.5.
     assert rec.title == "Right-size claude-opus-5-5 → claude-sonnet-5-5"
     assert rec.savings_usd == pytest.approx(12.0)
+
+
+def test_a_sibling_priced_by_prompt_length_is_valued_at_each_calls_length(
+    monkeypatch,
+):
+    """The same prompt would go to the cheaper model, so a long one pays
+    that model's price for long prompts: $0.50 per million, not $0.10."""
+    from tokencur.recommend import DOWNSIZE
+
+    monkeypatch.setitem(DOWNSIZE, "claude-sonnet-5-6", "claude-haiku-5-5")
+    # Ten million tokens either way, in long prompts or in short ones.
+    long = [_record("claude-sonnet-5-6", input_tokens=1_000_000)] * 10
+    short = [_record("claude-sonnet-5-6", input_tokens=100_000)] * 100
+
+    (over,), (under,) = model_rightsizing(long), model_rightsizing(short)
+
+    assert [over.baseline_usd, under.baseline_usd] == pytest.approx([20.0, 20.0])
+    assert over.savings_usd == pytest.approx(20.0 - 5.0)
+    assert under.savings_usd == pytest.approx(20.0 - 1.0)

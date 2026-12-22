@@ -25,8 +25,19 @@ from datetime import datetime, timedelta
 from functools import cache
 
 from tokencur.ingest import ai_cost
-from tokencur.pricing import ModelRates, rates_for, rates_for_record
-from tokencur.records import BilledCharge, UsageRecord, parse_timestamp
+from tokencur.pricing import (
+    LONG_PROMPT,
+    ModelRates,
+    prompt_tier,
+    rates_for,
+    rates_for_record,
+)
+from tokencur.records import (
+    LONG_PROMPT_TOKENS,
+    BilledCharge,
+    UsageRecord,
+    parse_timestamp,
+)
 
 FOCUS_VERSION = "1.5"
 
@@ -201,6 +212,10 @@ _CUSTOM_PRICE_PROPERTIES = {
     "cache-write-5m": {"x_TokenType": "cache write", "x_CacheTtl": "5m"},
     "cache-write-1h": {"x_TokenType": "cache write", "x_CacheTtl": "1h"},
 }
+
+# What SkuPriceId adds for the higher price of a model priced by prompt
+# length: "prompt-over-100k".
+_LONG_PROMPT_ID = f"prompt-over-{LONG_PROMPT_TOKENS // 1000}k"
 
 
 # Model developers by model name, for SkuPriceDetails' ModelDeveloper:
@@ -401,6 +416,21 @@ def _record_rows(
         "SubAccountName": record.workspace or None,
         "SubAccountType": "Workspace" if record.workspace else None,
     }
+    # What sets a call's price beyond its model is a price point of the
+    # same SKU: SkuPriceId names it, ListUnitPrice carries it. FOCUS asks
+    # for "a distinct SKU Price ID for each individual pricing tier", so a
+    # prompt that pays the higher price takes an id of its own, and the
+    # lower price keeps the id the SKU always had: ids stay consistent.
+    long_prompt = record.prompt_tokens > LONG_PROMPT_TOKENS
+    tier = prompt_tier(record.model, charge_start.date(), long_prompt)
+    price_point, notes = [], []
+    if tier == LONG_PROMPT:
+        price_point.append(_LONG_PROMPT_ID)
+        notes.append(f"prompt {tier}")
+    if record.price_modifiers:  # fast mode, US-only, batch
+        price_point.append(record.price_modifiers)
+        notes.append(record.price_modifiers)
+    note = f" ({', '.join(notes)})" if notes else ""
 
     for attribute, sku_suffix, label, rate_attribute in _BUCKETS:
         quantity = getattr(record, attribute)
@@ -413,10 +443,6 @@ def _record_rows(
         list_cost = quantity * unit_price
         cost = quantity * contracted_price
         sku = f"{record.model}/{sku_suffix}"
-        # A request option (fast mode, US-only, batch) is a price point of
-        # the same SKU: SkuPriceId names it, ListUnitPrice carries it.
-        option = f"/{record.price_modifiers}" if record.price_modifiers else ""
-        note = f" ({record.price_modifiers})" if record.price_modifiers else ""
         yield {
             **shared,
             # Showback: the cost columns carry list cost (module doc); a
@@ -438,21 +464,25 @@ def _record_rows(
             "SkuId": sku,
             "SkuMeter": label,
             "SkuPriceDetails": _price_details(
-                record.model, sku_suffix, record.price_modifiers
+                record.model, sku_suffix, record.price_modifiers, tier
             ),
-            "SkuPriceId": sku + option,
+            "SkuPriceId": "/".join([sku, *price_point]),
         }
 
 
 @cache
-def _price_details(model: str, sku_suffix: str, price_modifiers: str) -> str:
+def _price_details(
+    model: str, sku_suffix: str, price_modifiers: str, tier: str = ""
+) -> str:
     """SkuPriceDetails of a token SKU price, a JSON object: which model,
-    what kind of tokens, and the request options that set the price, if
-    any.
+    what kind of tokens, and the request options and prompt length that
+    set the price, if any.
 
     ModelId is the model as the log names it. ModelFamily and
     ModelVersion are left out: no log states them, and parsing them out
-    of a model id would be a guess (ADR 0023).
+    of a model id would be a guess (ADR 0023). FOCUS 1.5 defines no
+    property for a price by prompt length, so x_PromptLength is custom.
+    It is text because a number there would have to be per priced token.
     """
     properties: dict[str, str] = {}
     developer = model_developer(model)
@@ -463,6 +493,8 @@ def _price_details(model: str, sku_suffix: str, price_modifiers: str) -> str:
     properties.update(_CUSTOM_PRICE_PROPERTIES[sku_suffix])
     if price_modifiers:
         properties["x_RequestOptions"] = price_modifiers
+    if tier:
+        properties["x_PromptLength"] = tier
     return json.dumps(properties, separators=(",", ":"))
 
 

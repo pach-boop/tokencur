@@ -268,6 +268,59 @@ def test_a_priced_option_is_its_own_sku_price():
     }
 
 
+def test_each_price_by_prompt_length_is_its_own_sku_price():
+    """FOCUS: tiered pricing uses "a distinct SKU Price ID for each
+    individual pricing tier". The lower tier keeps the id the SKU had
+    before the card knew of two, since ids must stay consistent."""
+
+    def output_row(input_tokens: int, modifiers: str = "") -> dict:
+        call = _record(
+            model="claude-haiku-5-5",
+            input_tokens=input_tokens,
+            cache_read_tokens=0,
+            cache_write_5m_tokens=0,
+            price_modifiers=modifiers,
+        )
+        return next(
+            r for r in to_focus_rows([call]) if r["SkuMeter"] == "output tokens"
+        )
+
+    short, long = output_row(100_000), output_row(100_001)
+
+    assert short["SkuId"] == long["SkuId"] == "claude-haiku-5-5/output"
+    assert short["SkuPriceId"] == "claude-haiku-5-5/output"
+    assert long["SkuPriceId"] == "claude-haiku-5-5/output/prompt-over-100k"
+    assert short["ListUnitPrice"] == pytest.approx(0.50 / 1_000_000)
+    assert long["ListUnitPrice"] == pytest.approx(2.50 / 1_000_000)
+    assert "prompt" not in short["ChargeDescription"]
+    assert long["ChargeDescription"].endswith("(prompt over 100,000 tokens)")
+    assert json.loads(long["SkuPriceDetails"]) == {
+        "ModelDeveloper": "Anthropic",
+        "ModelId": "claude-haiku-5-5",
+        "TokenDirection": "Output",
+        "x_TokenType": "output",
+        "x_PromptLength": "over 100,000 tokens",
+    }
+    lengths = [
+        json.loads(r["SkuPriceDetails"])["x_PromptLength"] for r in (short, long)
+    ]
+    assert lengths == ["up to 100,000 tokens", "over 100,000 tokens"]
+
+    batch = output_row(100_001, "batch")
+    assert batch["SkuPriceId"] == "claude-haiku-5-5/output/prompt-over-100k/batch"
+    assert batch["ListUnitPrice"] == pytest.approx(1.25 / 1_000_000)
+    assert batch["ChargeDescription"].endswith("(prompt over 100,000 tokens, batch)")
+
+
+def test_a_model_with_one_price_says_nothing_of_prompt_length():
+    rows = list(to_focus_rows([_record(input_tokens=900_000)]))
+
+    assert rows
+    for row in rows:
+        assert row["SkuPriceId"] == row["SkuId"]
+        assert "x_PromptLength" not in json.loads(row["SkuPriceDetails"])
+
+
 def test_a_negotiated_discount_lowers_contracted_cost_not_list_cost():
     """FOCUS keeps the public price in ListCost; a contract's discount shows
     in ContractedCost, EffectiveCost and BilledCost."""

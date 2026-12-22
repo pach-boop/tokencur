@@ -11,7 +11,8 @@ Two layers, curated first:
    every model on Anthropic's pricing page as of ``AS_OF``. Writes cost
    1.25x the input rate (5-minute TTL) or 2x (1-hour TTL); reads 0.1x,
    except where the page says otherwise (Opus and Sonnet 5.5 and 5.6,
-   Fable 5.1 and 5.2).
+   Fable 5.1 and 5.2). Haiku 5.5 has a second set of rates for prompts
+   over 100,000 tokens.
 2. A vendored snapshot of the community-maintained LiteLLM price
    database (see ``scripts/update_pricing_snapshot.py``) as fallback,
    which extends coverage to OpenAI/Gemini and future models. Cache
@@ -24,14 +25,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
 from tokencur import __version__
-from tokencur.records import UsageRecord, parse_timestamp
+from tokencur.records import LONG_PROMPT_TOKENS, UsageRecord, parse_timestamp
 
 AS_OF = "2026-12-21"
 SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing"
@@ -46,9 +47,24 @@ class ModelRates:
     cache_read: float
     cache_write_5m: float
     cache_write_1h: float
+    #: What every token of a call costs instead when its prompt is over
+    #: LONG_PROMPT_TOKENS, on a model priced by prompt length. None on
+    #: every other model: one price, whatever the length.
+    long_prompt: ModelRates | None = None
+
+    def at_length(self, long_prompt: bool) -> ModelRates:
+        """The one set of rates a call pays, by whether its prompt is long."""
+        if self.long_prompt is None:
+            return self
+        return self.long_prompt if long_prompt else replace(self, long_prompt=None)
 
 
-def _anthropic_rates(input: float, output: float, read: float = 0.10) -> ModelRates:
+def _anthropic_rates(
+    input: float,
+    output: float,
+    read: float = 0.10,
+    long_prompt: ModelRates | None = None,
+) -> ModelRates:
     """Anthropic's published cache multipliers over the input rate."""
     return ModelRates(
         input=input,
@@ -56,6 +72,7 @@ def _anthropic_rates(input: float, output: float, read: float = 0.10) -> ModelRa
         cache_read=input * read,
         cache_write_5m=input * 1.25,
         cache_write_1h=input * 2.00,
+        long_prompt=long_prompt,
     )
 
 
@@ -64,10 +81,7 @@ RATE_CARD: dict[str, ModelRates] = {
     # Cache hits cost 0.025x input on Fable 5.2 / Mythos 5.2 ($0.20)
     # and Fable 5.1 / Mythos 5.1 ($0.25), and 0.05x on Opus 5.6 and 5.5
     # ($0.20) and Sonnet 5.6 and 5.5 ($0.10; 5.5 since 2026-10-07); every
-    # other model uses 0.1x. Haiku 5.5 (2026-10-07) is left out: it is priced by prompt
-    # length (over 100k tokens pays more), a tier this card does not
-    # model yet. Until it does, the community snapshot values it at the
-    # short-prompt rate, which underestimates prompts over 100k tokens.
+    # other model uses 0.1x.
     "claude-fable-5-2": _anthropic_rates(8.00, 40.00, read=0.025),
     "claude-mythos-5-2": _anthropic_rates(8.00, 40.00, read=0.025),
     "claude-fable-5-1": _anthropic_rates(10.00, 50.00, read=0.025),
@@ -91,6 +105,13 @@ RATE_CARD: dict[str, ModelRates] = {
     "claude-sonnet-5": _anthropic_rates(2.00, 10.00),
     "claude-sonnet-4-6": _anthropic_rates(3.00, 15.00),
     "claude-sonnet-4-5": _anthropic_rates(3.00, 15.00),
+    # Priced by prompt length: "a request whose prompt is over 100,000
+    # tokens pays higher prices", all input tokens counted, cache reads
+    # and writes included, and the whole request at the higher price
+    # (5x). The community snapshot holds only the lower one.
+    "claude-haiku-5-5": _anthropic_rates(
+        0.10, 0.50, long_prompt=_anthropic_rates(0.50, 2.50)
+    ),
     "claude-haiku-4-5": _anthropic_rates(1.00, 5.00),
     # Retired models, keyed the way rates_for() resolves their dated ids
     # (claude-opus-4-20250514 -> claude-opus-4), so old logs stay priced.
@@ -111,6 +132,11 @@ RATE_CARD: dict[str, ModelRates] = {
         cache_write_1h=0.0,
     ),
 }
+
+#: Card entries without a published price of their own, and the model
+#: whose list rates stand in. They count in every total (ADR 0002), so
+#: the price page has to say what they are.
+RATE_CARD_PROXIES = {"kimi-k2.7-code-highspeed": "kimi-k2.6"}
 
 #: Rates the curated card held before a price move, per model, oldest
 #: first: ``(until, rates)`` where ``until`` is the first day (UTC,
@@ -263,29 +289,82 @@ def _in_force(current: ModelRates, history: History, on: date | None) -> ModelRa
 
 #: Price multipliers for the request options Anthropic publishes, applied
 #: to every rate of the call, cache rates included (cache multipliers
-#: stack on them). Fast mode doubles the price (Opus 5.6 and 5.5 $8/$40,
-#: Fable 5.2 $16/$80, Opus 5 $10/$50); US-only inference costs 1.1x on every category; the
-#: Batch API halves input and output. Source: SOURCE, as of 2026-12-21.
+#: stack on them), and to either price of a model priced by prompt
+#: length. Fast mode doubles the price (Opus 5.6 and 5.5 $8/$40, Fable
+#: 5.2 $16/$80, Opus 5 $10/$50); US-only inference costs 1.1x on every
+#: category; the Batch API halves input and output. Source: SOURCE, as
+#: of 2026-12-21.
 MODIFIER_FACTORS = {"fast": 2.0, "us": 1.1, "batch": 0.5}
+
+#: The two prices of a model priced by prompt length, in the words of
+#: Anthropic's page ("for prompts up to 100,000 tokens").
+SHORT_PROMPT = f"up to {LONG_PROMPT_TOKENS:,} tokens"
+LONG_PROMPT = f"over {LONG_PROMPT_TOKENS:,} tokens"
 
 
 def with_modifiers(rates: ModelRates, modifiers: str) -> ModelRates:
-    """``rates`` scaled for the request options in ``modifiers``."""
+    """``rates`` scaled for the request options in ``modifiers``, the
+    price for long prompts included."""
+    if not modifiers:
+        return rates  # nearly every call
     factor = 1.0
-    for name in filter(None, modifiers.split("+")):
+    for name in modifiers.split("+"):
         factor *= MODIFIER_FACTORS.get(name, 1.0)
-    if factor == 1.0:
-        return rates
-    return ModelRates(*(getattr(rates, f.name) * factor for f in fields(ModelRates)))
+    return rates if factor == 1.0 else _scaled(rates, factor)
+
+
+def _scaled(rates: ModelRates, factor: float) -> ModelRates:
+    long_prompt = rates.long_prompt
+    return ModelRates(
+        input=rates.input * factor,
+        output=rates.output * factor,
+        cache_read=rates.cache_read * factor,
+        cache_write_5m=rates.cache_write_5m * factor,
+        cache_write_1h=rates.cache_write_1h * factor,
+        long_prompt=None if long_prompt is None else _scaled(long_prompt, factor),
+    )
+
+
+def rates_for_call(
+    model: str,
+    on: date | None = None,
+    price_modifiers: str = "",
+    long_prompt: bool = False,
+) -> ModelRates | None:
+    """The published rates a call pays, from the four things they depend
+    on: its model, its day, its request options and whether its prompt is
+    over ``LONG_PROMPT_TOKENS``. Calls alike in all four share a price, so
+    their sum can be valued without the calls in hand. None if unpriced."""
+    listed = rates_for(model, on)
+    if listed is None:
+        return None
+    return with_modifiers(listed.at_length(long_prompt), price_modifiers)
+
+
+def prompt_tier(model: str, on: date | None, long_prompt: bool) -> str:
+    """Which of the model's two prices that day a prompt's length picks,
+    ``SHORT_PROMPT`` or ``LONG_PROMPT``; "" when it had one price at any
+    length, or none."""
+    listed = rates_for(model, on)
+    if listed is None or listed.long_prompt is None:
+        return ""
+    return LONG_PROMPT if long_prompt else SHORT_PROMPT
 
 
 def rates_for_record(record: UsageRecord) -> ModelRates | None:
     """The rates one call is valued at: its model's list rate in force on
-    its day, scaled for its request options. None if unpriced."""
-    rates = rates_for(record.model, record_day(record))
-    if rates is None or not record.price_modifiers:
-        return rates
-    return with_modifiers(rates, record.price_modifiers)
+    its day, for its prompt length and request options. None if unpriced."""
+    return rates_for_call(*_price_key(record))
+
+
+def _price_key(record: UsageRecord) -> tuple[str, date | None, str, bool]:
+    """What a call's price depends on, as ``rates_for_call`` takes it."""
+    return (
+        record.model,
+        record_day(record),
+        record.price_modifiers,
+        record.prompt_tokens > LONG_PROMPT_TOKENS,
+    )
 
 
 def record_day(record: UsageRecord) -> date | None:
@@ -294,12 +373,8 @@ def record_day(record: UsageRecord) -> date | None:
     return moment.date() if moment else None
 
 
-def record_cost_usd(record: UsageRecord) -> float | None:
-    """API-equivalent list cost of one usage record, at the rate in force
-    on its day and for its request options; None if unpriced."""
-    rates = rates_for_record(record)
-    if rates is None:
-        return None
+def cost_at(rates: ModelRates, record: UsageRecord) -> float:
+    """What the record's tokens cost at ``rates``, in USD."""
     return (
         record.input_tokens * rates.input
         + record.output_tokens * rates.output
@@ -307,6 +382,14 @@ def record_cost_usd(record: UsageRecord) -> float | None:
         + record.cache_write_5m_tokens * rates.cache_write_5m
         + record.cache_write_1h_tokens * rates.cache_write_1h
     ) / 1_000_000
+
+
+def record_cost_usd(record: UsageRecord) -> float | None:
+    """API-equivalent list cost of one usage record, at the rate in force
+    on its day, for its prompt length and request options; None if
+    unpriced."""
+    rates = rates_for_record(record)
+    return None if rates is None else cost_at(rates, record)
 
 
 class ConfigError(ValueError):
