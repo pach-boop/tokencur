@@ -16,27 +16,24 @@ every field it reads. It never extracts message content.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import math
 import os
-import sys
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import astuple, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypeGuard
 
+from tokencur.ingest import cache
+from tokencur.ingest.fields import Malformed, count, entry, obj, text
+from tokencur.ingest.reader import Joined, Reader
+from tokencur.ingest.stats import ScanStats
+
 # Re-exported: ``tokencur.ingest.claude_code.UsageRecord`` predates
 # ``tokencur.records`` and stays importable from here.
-from tokencur import records as records_module
-from tokencur.ingest import cache
-from tokencur.ingest import fields as fields_module
-from tokencur.ingest import stats as stats_module
-from tokencur.ingest.fields import Malformed, count, entry, obj, text
-from tokencur.ingest.stats import ScanStats
 from tokencur.records import LimitHit, MeterReading, UsageRecord
 
 #: Claude Code logs client-side placeholder messages (API-error stubs,
@@ -66,12 +63,17 @@ def iter_usage_records(
     malformed usage (see ``tokencur.ingest.fields``). ``stats``, when
     given, counts what the scan saw (see ``tokencur.ingest.stats``).
     """
-    stats = stats if stats is not None else ScanStats()
+    yield from _join(_file_parts(root), stats if stats is not None else ScanStats())
+
+
+def _join(parts: Iterable[_FilePart], stats: ScanStats) -> Iterable[UsageRecord]:
+    """The records of ``parts``, which come in path order (see
+    ``iter_usage_records``)."""
     messages: dict[str, UsageRecord] = {}
     finished: set[str] = set()  # records a line logged with the call's stop reason
     counters = SessionCounters()
     first_line: dict[str, str] = {}  # each session's earliest logged timestamp
-    for part in _file_parts(root):
+    for part in parts:
         stats.add_file(part.stats)
         for line_entry in part.counter_lines:
             _read_counters(line_entry, counters)
@@ -84,7 +86,7 @@ def iter_usage_records(
                 record if first is None else _final_counts(first, record)
             )
     _top_up(messages, finished, counters, first_line, stats)
-    yield from messages.values()
+    return messages.values()
 
 
 @dataclass
@@ -137,22 +139,50 @@ class _FilePart:
 
 
 def _file_parts(root: Path) -> list[_FilePart]:
-    """Each transcript's part under ``root``, in path order: kept from the
-    scan cache when the file is unchanged, read otherwise."""
-    return cache.file_parts(
-        root,
-        _code_key(),
-        lambda path: _read_file(path, _workspace(root, path)),
-        _FilePart.from_json,
-    )
+    """Each transcript's part, in path order: from the scan cache when the
+    file is unchanged, read otherwise."""
+    return cache.file_parts(root, READER)
 
 
-@functools.cache
-def _code_key() -> str:
-    """The scan cache's key: the code that decides what a file gives."""
-    return cache.code_key(
-        (sys.modules[__name__], cache, fields_module, records_module, stats_module)
-    )
+def _links(part: _FilePart) -> set[str]:
+    """What ties a transcript to others in ``_join``: the messages it holds
+    (a resumed session copies them into another file) and the sessions it
+    names, in its lines or in the counters that ``_top_up`` follows from one
+    session to the one it continued in."""
+    sessions = {r.session_id for r in part.records.values()} | part.first_line.keys()
+    for line_entry in part.counter_lines:
+        sessions.add(text(line_entry.get("sessionId")))
+        sessions.add(text(line_entry.get("continuedInSessionId")))
+    sessions.discard("")  # no counters are ever kept for a line without one
+    return {f"message:{r}" for r in part.records} | {f"session:{s}" for s in sessions}
+
+
+def _join_files(root: Path, parts: list[_FilePart]) -> Joined:
+    return Joined(list(_join(parts, ScanStats())), _join_hits(parts))
+
+
+#: How a scan takes in only the transcripts that changed (ADR 0024).
+READER = Reader(
+    source="claude-code",
+    read_version=1,
+    join_version=1,
+    files=cache.log_files,
+    read=lambda root, path: _read_file(path, _workspace(root, path)),
+    load=_FilePart.from_json,
+    links=_links,
+    join=_join_files,
+    stubs=lambda part: part.stubs,
+    first_keys=frozenset(
+        {
+            # 0.17.0 and 0.17.1
+            "c55d19aedf1ce8673adedc4439279b49d7a96609b377e0512f9b59ba40576c92",
+            # main between 0.17.1 and 0.18.0
+            "614f77ef380283f87620a78fb178bdc3963e5b0728762563a703bb3c02c878f8",
+            # 0.18.0
+            "8b5eff6d0cdc7115ca28be6f61693fb5e343cbbcfb201691cb16c3948cbad197",
+        }
+    ),
+)
 
 
 def _read_file(path: Path, workspace: str) -> _FilePart:
@@ -223,9 +253,11 @@ def _counter_fields(line_entry: dict) -> dict:
 
 def _may_be_prompt(line: str) -> bool:
     """The cheap test a line passes before ``_is_prompt`` reads it."""
-    if '"cost-state"' in line or '"continued-in"' in line:
+    # Tool output first: it is most of the bytes, and says so at its start,
+    # while what is not in a line takes reading all of it to tell.
+    if '"tool_result"' in line or '"user"' not in line:
         return False
-    return '"user"' in line and '"tool_result"' not in line
+    return '"cost-state"' not in line and '"continued-in"' not in line
 
 
 def _workspace(root: Path, path: Path) -> str:
@@ -439,18 +471,32 @@ def limit_stubs(root: Path) -> LimitStubs:
     ``quotaLimits``, so a stub that gives no hit means Claude Code changed
     how it logs a limit, and the hits it stands for go unseen. Requests
     are counted once, however many files repeat them."""
-    hits: dict[str, LimitHit] = {}
-    stubs: dict[str, bool] = {}  # request -> gave a hit
-    for part in _file_parts(root):
-        for record_id, hit in part.hits.items():
-            hits.setdefault(record_id, hit)
-        for key, read in part.stubs.items():
+    parts = _file_parts(root)
+    return stub_counts((part.stubs for part in parts), _join_hits(parts))
+
+
+def stub_counts(
+    per_file: Iterable[dict[str, bool]], hits: list[LimitHit]
+) -> LimitStubs:
+    """``LimitStubs`` from each file's stubs (request -> gave a hit)."""
+    stubs: dict[str, bool] = {}
+    for found in per_file:
+        for key, read in found.items():
             stubs[key] = stubs.get(key, False) or read
     return LimitStubs(
-        hits=list(hits.values()),
+        hits=hits,
         stubs=len(stubs),
         unreadable=sum(not read for read in stubs.values()),
     )
+
+
+def _join_hits(parts: Iterable[_FilePart]) -> list[LimitHit]:
+    """Each refusal once, as the first of ``parts`` that holds it has it."""
+    hits: dict[str, LimitHit] = {}
+    for part in parts:
+        for record_id, hit in part.hits.items():
+            hits.setdefault(record_id, hit)
+    return list(hits.values())
 
 
 def _read_stub(line: str, line_entry: dict, part: _FilePart) -> None:

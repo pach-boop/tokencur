@@ -4,6 +4,7 @@ crossed (ADR 0026)."""
 import json
 import ntpath
 import re
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -888,6 +889,39 @@ def test_usage_can_come_from_anywhere(period):
     assert status.per_hour == 8.0 / (budgets._PACES[period].over / timedelta(hours=1))
 
 
+@pytest.fixture
+def both(tmp_path):
+    """The same calls through each implementation of ``Usage`` there is;
+    random ones go through both in ``test_usage_seams.py``."""
+    with ExitStack() as opened:
+
+        def usages(*calls):
+            path = tmp_path / "ledger.sqlite3"
+            ledger.record(calls, path)
+            conn = opened.enter_context(closing(ledger.connect(path)))
+            return RecordsUsage(calls), budgets.LedgerUsage(conn)
+
+        yield usages
+
+
+def test_a_context_is_looked_for_in_ten_minutes_to_the_last(both):
+    calls = [_call(ago, context=c) for ago, c in ((10.01, 9), (10, 7), (0, 5))]
+
+    for usage in both(*calls):
+        assert usage.extent(Scope()) == budgets.Extent(
+            NOW - timedelta(minutes=10.01), 7
+        )
+
+
+def test_an_undated_call_puts_no_session_on_record(both):
+    undated = replace(_call(0, session="cccc3333-0000"), timestamp="")
+
+    for usage in both(undated, _call(5)):
+        assert usage.sessions(Scope(), None) == ["aaaa1111-0000"]
+        assert usage.sessions(Scope(session="cccc"), None) == []
+        assert usage.extent(Scope(session="cccc3333-0000")) is None
+
+
 # The view and the command
 
 
@@ -1115,6 +1149,7 @@ def test_the_command_says_what_is_missing(tmp_path, recorded, monkeypatch, capsy
     code, _, err = _run(capsys, "--session", "aaaa", "--usd", 5)
     assert code == 1
     assert "no usage in known log locations or the ledger" in err
+    assert not ledger.default_path().exists()  # nor an empty one made to look
 
 
 @pytest.mark.parametrize(

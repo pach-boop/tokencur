@@ -1,13 +1,16 @@
+import sqlite3
+from contextlib import closing
+
 import pytest
 
-from tokencur import doctor, sources
+from tokencur import doctor, ledger, sources
 
 
 @pytest.fixture(autouse=True)
 def _isolated_ledger(tmp_path_factory, monkeypatch):
     """No test may read or write the real ledger in the user's home."""
-    ledger = tmp_path_factory.mktemp("ledger") / "ledger.sqlite3"
-    monkeypatch.setenv("TOKENCUR_LEDGER", str(ledger))
+    path = tmp_path_factory.mktemp("ledger") / "ledger.sqlite3"
+    monkeypatch.setenv("TOKENCUR_LEDGER", str(path))
 
 
 @pytest.fixture(autouse=True)
@@ -46,3 +49,20 @@ def _no_host_git_config(monkeypatch, tmp_path_factory):
     empty.write_text("", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture
+def ledger_of_schema(tmp_path):
+    """A function that makes an empty ledger as the tokencur of an older
+    schema left it, and returns its path."""
+
+    def make(version: int):
+        path = tmp_path / "ledger.sqlite3"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(ledger._V2_USAGE)
+            conn.execute(ledger._V2_SUPERSEDED)
+            for step in range(2, version):
+                ledger._MIGRATIONS[step](conn)
+        return path
+
+    return make

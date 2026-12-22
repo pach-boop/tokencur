@@ -82,8 +82,8 @@ def _say(what: str) -> None:
 
 def _measured(budgets: Sequence[Budget]) -> list[Status]:
     # The scan's status line is for a command a person runs once.
-    with contextlib.redirect_stderr(io.StringIO()):
-        return measure(budgets, load_usage(budgets))
+    with contextlib.redirect_stderr(io.StringIO()), load_usage(budgets) as usage:
+        return measure(budgets, usage)
 
 
 def _over(status: Status) -> bool:

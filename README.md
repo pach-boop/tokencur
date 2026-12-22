@@ -98,8 +98,8 @@ Each design decision, with its context and its cost, is recorded as an
 
 One module per layer — [`ingest/`](https://github.com/pach-boop/tokencur/tree/main/src/tokencur/ingest) (one adapter per source),
 [`ledger`](https://github.com/pach-boop/tokencur/blob/main/src/tokencur/ledger.py), [`pricing`](https://github.com/pach-boop/tokencur/blob/main/src/tokencur/pricing.py),
-[`focus`](https://github.com/pach-boop/tokencur/blob/main/src/tokencur/focus.py) — with the commands on top. Every command loads
-records through one function, [`sources.load_records()`](https://github.com/pach-boop/tokencur/blob/main/src/tokencur/sources.py).
+[`focus`](https://github.com/pach-boop/tokencur/blob/main/src/tokencur/focus.py) — with the commands on top. Every command takes
+the logs in and reads the ledger through one module, [`sources`](https://github.com/pach-boop/tokencur/blob/main/src/tokencur/sources.py).
 
 ## Quickstart
 
@@ -171,30 +171,39 @@ API-EQUIVALENT TOTAL (showback): $817.90
 
 ## Performance
 
-On the maintainer's machine the full pipeline reads 10.7k model calls from
-~400 MB of real logs in 1.8 s. Real transcripts carry the conversations,
-which tokencur decodes but never keeps. For scale,
-[`scripts/benchmark.py`](https://github.com/pach-boop/tokencur/blob/main/scripts/benchmark.py) times every stage on synthetic
-metadata-only logs (Python 3.13, Intel i7-1355U, Linux):
+A run reads the logs that changed since the last one, and nothing else. The
+ledger remembers which files it took in and keeps its calls added up by hour,
+so a run costs what is new and not the whole history (ADR 0024). On the
+maintainer's machine, with 180,000 calls on record and 9.7 GB of logs in 2,995
+files, `tokencur limits` takes:
+
+| | Time | Peak memory |
+|---|---:|---:|
+| With nothing new since the last run | 0.13 s | 36 MB |
+| After two hours of work: 14 files changed, 65 MB | 0.46 s | 39 MB |
+| Reading every log, as the first run does | 37 s | 244 MB |
+
+[`scripts/benchmark.py`](https://github.com/pach-boop/tokencur/blob/main/scripts/benchmark.py) times each stage in a process of its own, on
+synthetic metadata-only logs (Python 3.13, Intel i7-1355U, Linux):
 
 | Stage | 100k messages | 1M messages |
 |---|---:|---:|
-| Scan logs (38 MB / 376 MB) | 0.6 s | 6.3 s |
-| Ledger write | 0.2 s | 2.5 s |
-| Rescan, adds nothing | 0.2 s | 2.4 s |
-| Ledger read | 0.4 s | 5.1 s |
-| Report | 0.1 s | 1.4 s |
-| FOCUS export (0.4M / 4M rows) | 5.6 s | 55.9 s |
-| Peak memory | 139 MB | 1.1 GB |
+| First run, reads 38 MB / 376 MB | 1.7 s, 128 MB | 23.5 s, 976 MB |
+| Run, nothing new | <0.01 s, 30 MB | 0.02 s, 34 MB |
+| Run, a session grew | 0.02 s, 31 MB | 0.04 s, 35 MB |
+| Plan limits | <0.01 s, 29 MB | 0.03 s, 30 MB |
+| Report | 0.02 s, 30 MB | 0.02 s, 31 MB |
+| Ledger read, every call | 0.3 s, 94 MB | 3.8 s, 664 MB |
+| FOCUS export, 0.4M / 4M rows | 5.7 s, 94 MB | 63.9 s, 664 MB |
 
-Time grows linearly. The benchmark holds the scanned and the stored history at
-once, so its peak memory is about twice what one command needs. Reproduce with
-`python scripts/benchmark.py --messages 1000000 --files 2000`.
+Reproduce with `python scripts/benchmark.py --messages 1000000 --files 2000`.
 
-The FOCUS export is the bottleneck, at about 14 µs per row, and every command
-holds the full history in memory. That suits one developer's logs. A team-scale
-pipeline would stream from the ledger in batches and write Parquet or DuckDB
-instead of one CSV; that is not built yet.
+`limits`, `report` and `budget` read the sums by hour and the few calls they
+need. The other commands look at every call and hold the full history in
+memory, so they grow with it. The FOCUS export is the slowest, at about 15 µs
+per row. That suits one developer's logs. A team-scale pipeline would stream
+from the ledger in batches and write Parquet or DuckDB instead of one CSV; that
+is not built yet.
 
 ## Ledger
 
@@ -219,20 +228,24 @@ history:
   usage move to a `superseded` table with when and why. Schema 2 retired the
   Codex re-sent reports earlier versions double counted (see the changelog);
   schema 3 records each call's price-changing request options, schema 4 billed
-  charges, schema 5 the directory each call ran in, schema 6 CI runs, and
-  schema 7 the plan limits that turned requests away, schema 8 the
-  readings of Claude Code's own usage meter, and schema 9 the list price a
-  bill states.
+  charges, schema 5 the directory each call ran in, schema 6 CI runs, schema 7
+  the plan limits that turned requests away, schema 8 the readings of Claude
+  Code's own usage meter, schema 9 the list price a bill states, and schema 11
+  the calls added up by hour and the log files already taken in. An older
+  tokencur refuses a ledger with a newer schema, so upgrade every copy you run
+  on it together.
 
 The ledger keeps only what it has seen: usage deleted before the first run is
 gone. An explicit path (`python -m tokencur report ROOT`) is reported as-is and
 never stored.
 
-A run reads again only the Claude Code and Codex logs that changed. What each file gave
-is kept in `~/.cache/tokencur/scan-cache.sqlite3` (honours `$XDG_CACHE_HOME`,
-or `$TOKENCUR_CACHE`; `off` turns it off), with the file's size and time, and
-it holds the same metadata as the ledger (ADR 0019). Deleting it costs one
-full read.
+A run reads again only the logs whose size or time changed, and joins them with
+the ones they share a call or a session with (ADR 0024). What each Claude Code
+and Codex file gave is also kept in `~/.cache/tokencur/scan-cache.sqlite3`
+(honours `$XDG_CACHE_HOME`, or `$TOKENCUR_CACHE`; `off` turns it off), so a new
+ledger, `doctor`, or an upgrade that changes what is done with it reads no file
+twice. It holds the same metadata as the ledger (ADR 0019). Deleting it costs
+one full read.
 
 ## Billed cost
 

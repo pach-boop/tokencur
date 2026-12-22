@@ -20,6 +20,7 @@ from pathlib import Path
 
 from tokencur.ingest.fields import Malformed, count, entry, text
 from tokencur.ingest.identity import fingerprint
+from tokencur.ingest.reader import Joined, Reader
 from tokencur.ingest.stats import ScanStats
 from tokencur.records import UsageRecord
 
@@ -85,6 +86,22 @@ def iter_usage_records(
                     stats.malformed += 1
                     continue
                 yield record
+
+
+#: How a scan notices that Kimi Code's logs changed (ADR 0024). They are few
+#: and small, and one session's working directory can come from another's
+#: ``state.json``, so any change reads them all again: every file has the
+#: same link.
+READER = Reader(
+    source="kimi-code",
+    read_version=1,
+    join_version=1,
+    files=lambda root: sorted([*root.rglob("*.jsonl"), *root.rglob("state.json")]),
+    read=lambda root, path: (),
+    load=None,
+    links=lambda part: {"all"},
+    join=lambda root, parts: Joined(list(iter_usage_records(root))),
+)
 
 
 def _session_dir(path: Path) -> Path | None:

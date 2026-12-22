@@ -27,19 +27,14 @@ file is unchanged (``tokencur.ingest.cache``, ADR 0019).
 
 from __future__ import annotations
 
-import functools
-import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import astuple, dataclass, field
 from pathlib import Path
 
-from tokencur import records as records_module
 from tokencur.ingest import cache
-from tokencur.ingest import fields as fields_module
-from tokencur.ingest import identity as identity_module
-from tokencur.ingest import stats as stats_module
 from tokencur.ingest.fields import Malformed, count, entry, obj, text
 from tokencur.ingest.identity import content_key, fingerprint
+from tokencur.ingest.reader import Joined, Reader
 from tokencur.ingest.stats import ScanStats
 from tokencur.records import UsageRecord
 
@@ -57,9 +52,14 @@ def iter_usage_records(
     hence date, order) is a copy and is not counted again. ``stats``,
     when given, counts what the scan saw (see ``tokencur.ingest.stats``).
     """
-    stats = stats if stats is not None else ScanStats()
+    parts = cache.file_parts(root, READER)
+    yield from _join(parts, stats if stats is not None else ScanStats())
+
+
+def _join(parts: Iterable[_FilePart], stats: ScanStats) -> Iterator[UsageRecord]:
+    """The calls of ``parts``, which come in path order, each once."""
     seen: set[str] = set()
-    for part in cache.file_parts(root, _code_key(), _read_file, _FilePart.from_json):
+    for part in parts:
         stats.add_file(part.stats)
         for record in part.records:
             key = content_key(record.record_id)
@@ -95,19 +95,28 @@ class _FilePart:
         )
 
 
-@functools.cache
-def _code_key() -> str:
-    """The scan cache's key: the code that decides what a rollout gives."""
-    return cache.code_key(
-        (
-            sys.modules[__name__],
-            cache,
-            fields_module,
-            identity_module,
-            records_module,
-            stats_module,
-        )
-    )
+#: How a scan takes in only the rollouts that changed (ADR 0024). What
+#: ties one to others is a call both hold.
+READER = Reader(
+    source="codex",
+    read_version=1,
+    join_version=1,
+    files=cache.log_files,
+    read=lambda root, path: _read_file(path),
+    load=_FilePart.from_json,
+    links=lambda part: {f"call:{content_key(r.record_id)}" for r in part.records},
+    join=lambda root, parts: Joined(list(_join(parts, ScanStats()))),
+    first_keys=frozenset(
+        {
+            # 0.17.0 and 0.17.1
+            "d4d0958f2569644cf7f815c76565177dc4ebe0c8e0a77a3253098a3971095ad7",
+            # main between 0.17.1 and 0.18.0
+            "8538b013b6608926f8b65eeaee116fca31973970a4306a5f518eec0705ec6a5c",
+            # 0.18.0
+            "ae979875f02b761e7f67aeb27acf67cb7497bdbe9503ad49f72d86c985521511",
+        }
+    ),
+)
 
 
 def _read_file(path: Path) -> _FilePart:

@@ -59,7 +59,8 @@ except ImportError:  # Windows: refreshes are not serialized there
 # those two would take a third of their time.
 
 #: The session-start hook refreshes a cache older than this. `tokencur
-#: limits` takes a few seconds, too long to wait for when a session opens.
+#: limits` can take minutes the first time it reads a large history, too
+#: long to wait for when a session opens.
 STALE_SECONDS = 20 * 60
 #: The events that take a budget alert: both add it to what the model reads
 #: next. On others it would do more than that (after a Stop, go on working).

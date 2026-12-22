@@ -17,6 +17,7 @@ import json
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from tokencur import (
     budget_watch,
     budgets,
     doctor,
+    incremental,
     ledger,
     limits,
     observatory,
@@ -46,7 +48,7 @@ from tokencur.records import (
     in_period,
 )
 from tokencur.report import summarize
-from tokencur.sources import load_records
+from tokencur.sources import load_hourly, load_records, update_ledger
 from tokencur.terminal import home_relative
 
 _NOTHING = "no usage in known log locations or the ledger"
@@ -303,7 +305,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ledger.LedgerError, ConfigError, outcomes.OutcomesError) as exc:
         _fail(str(exc))
     except sqlite3.DatabaseError as exc:
-        _fail(f"the ledger looks damaged ({exc}); run `tokencur doctor`")
+        if ledger.is_busy(exc):
+            _fail("another tokencur is still writing the ledger; try again in a moment")
+        else:
+            _fail(f"the ledger looks damaged ({exc}); run `tokencur doctor`")
     return 1
 
 
@@ -378,13 +383,19 @@ def _day(text: str) -> date:
         raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}") from None
 
 
-def _records(args: argparse.Namespace) -> list[UsageRecord] | None:
-    """The command's records, or None after printing why there are none."""
-    history = _history(args)
+def _records(
+    args: argparse.Namespace, hourly: bool = False
+) -> list[UsageRecord] | None:
+    """The command's records, or None after printing why there are none.
+    ``hourly``, for figures that need no single call, takes the ledger's
+    sums by hour instead of its whole history."""
+    history = _history(args, hourly)
     return None if history is None else in_period(history, args.since, args.until)
 
 
-def _history(args: argparse.Namespace) -> list[UsageRecord] | None:
+def _history(
+    args: argparse.Namespace, hourly: bool = False
+) -> list[UsageRecord] | None:
     """Every record of the command's source, whatever its period."""
     root = getattr(args, "root", None)
     if root is not None:
@@ -393,7 +404,7 @@ def _history(args: argparse.Namespace) -> list[UsageRecord] | None:
             return None
         records = list(claude_code.iter_usage_records(root))
     else:
-        records = load_records()
+        records = [*load_hourly()] if hourly else load_records()
     if not records:
         _fail(_NOTHING)
         return None
@@ -417,7 +428,7 @@ def _fail(message: str) -> None:
 
 def _report(args: argparse.Namespace) -> int:
     discounts = _discounts(args)  # a bad file fails before any scan
-    records = _records(args)
+    records = _records(args, hourly=True)
     if records is None:
         return 1
     if not records:
@@ -547,28 +558,30 @@ def _claude_code_counters() -> claude_code.SessionCounters:
 
 
 def _limits(args: argparse.Namespace) -> int:
-    records = load_records()
-    if not records:
+    if not update_ledger():  # with the limit hits its logs hold
         _fail(_NOTHING)
         return 1
+    history = ledger.default_path()
     broken: list[str] = []
     for root, ingest in sources.DEFAULT_SOURCES:
         if ingest is claude_code.iter_usage_records and root.exists():
-            stubs, meter = claude_code.limit_stubs(root), claude_code.meter_status()
-            ledger.record_limit_hits(stubs.hits)
+            meter = claude_code.meter_status()
             ledger.record_meter_readings(meter.readings)
+            stubs = incremental.limit_stubs(root, history)
             broken = doctor.plan_limit_problems(meter, stubs)
     plans = limits.plans_path(args.plans)
     if plans is not None and not plans.is_file():
         _fail(f"{plans} does not exist")
         return 1
-    result = limits.limits(
-        records,
-        ledger.read_limit_hits(),
-        observatory.load_subscriptions(plans) if plans else None,
-        plans_from=home_relative(plans.absolute()) if plans else "",
-        readings=ledger.read_meter_readings(),
-    )
+    hits, readings = ledger.read_limit_hits(), ledger.read_meter_readings()
+    with closing(ledger.connect(history)) as conn:
+        result = limits.limits(
+            limits.LedgerUsage(conn),
+            hits,
+            observatory.load_subscriptions(plans) if plans else None,
+            plans_from=home_relative(plans.absolute()) if plans else "",
+            readings=readings,
+        )
     if args.json:
         print(json.dumps(limits.as_dict(result), indent=2))
     else:
@@ -599,12 +612,12 @@ def _budget(args: argparse.Namespace) -> int:
         source = home_relative(path.absolute())
     if args.watch:
         return _budget_watch(chosen, args)
-    usage = budgets.load_usage(chosen)
-    if usage.extent(budgets.Scope()) is None:
-        _fail(_NOTHING)
-        return 1
-    now = datetime.now(UTC)
-    statuses = budgets.measure(chosen, usage, now)
+    with budgets.load_usage(chosen) as usage:
+        if usage.extent(budgets.Scope()) is None:
+            _fail(_NOTHING)
+            return 1
+        now = datetime.now(UTC)
+        statuses = budgets.measure(chosen, usage, now)
     if args.session is not None and not statuses[0].matched:
         _fail(f"no call on record of a session that starts with {args.session!r}")
         return 1

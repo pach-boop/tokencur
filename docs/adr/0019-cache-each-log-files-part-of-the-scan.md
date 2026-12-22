@@ -93,3 +93,16 @@ Kimi Code's logs, 3 MB, are still read in full.
 An older tokencur still finds its own key under the old name and keeps
 using the Claude Code parts. Their format has not changed, so both
 versions can share the file while an upgrade is under way.
+
+## Update 2026-12-21: a version number instead of a hash of the code
+
+The key was the hash of the modules that read the logs, one key at a time for
+each root. Adding a property to a record moved it, though no file gave
+anything new, and a checkout read 9.6 GB again. The installed tokencur, with
+the old key, would then have done the same, and so on in turn. ADR 0024
+replaces it: each reader has an explicit version, guarded by a test, and the
+cache keeps the parts of each version until no run has used it for 14 days.
+
+The rest stands. This cache saves reading a file. Which files to join and what
+to write is now decided by what the ledger remembers of each one (ADR 0024),
+so with nothing new a run does not open it.

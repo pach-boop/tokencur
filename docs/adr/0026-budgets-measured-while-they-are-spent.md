@@ -103,3 +103,16 @@ watch needs:
 - Only Claude Code has a hook here, and only it says which sessions are open.
   For the other agents there is `--watch`, whose output any script can read; it
   ends after thirty quiet minutes, or what `--idle` sets.
+
+## Update 2026-12-21: a reader that does not load the history
+
+`load_usage` now gives `LedgerUsage`, which asks ADR 0024's ledger the same
+four questions: a session's calls are found by an index, a directory's by
+looking at each call of the period, and those of a model, or all of them, come
+added up by hour. `RecordsUsage` still defines the figures. A property test
+measures random budgets through both, and six on the maintainer's history came
+out the same, byte for byte.
+
+Those six take 0.19 s and 36 MB, where the reader in memory took 1.9 s and 279
+MB the same day, and a watch keeps 35 MB instead of 230. It reads the ledger as
+it was at one moment, so `load_usage` is used in a `with` that ends that read.

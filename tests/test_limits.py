@@ -650,7 +650,7 @@ def test_limits_finds_the_plans_in_the_config_dir(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(
         sources, "DEFAULT_SOURCES", ((root.parent, claude_code.iter_usage_records),)
     )
-    monkeypatch.setattr(cli, "load_records", lambda: [_call("2026-10-13T20:00:00")])
+    ledger.record([_call("2026-10-13T20:00:00")])
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     saved = tmp_path / "config" / "tokencur" / "subscriptions.json"
@@ -665,7 +665,7 @@ def test_limits_finds_the_plans_in_the_config_dir(tmp_path, monkeypatch, capsys)
 def test_limits_says_when_the_plans_file_given_is_missing(
     tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(cli, "load_records", lambda: [_call("2026-10-13T20:00:00")])
+    ledger.record([_call("2026-10-13T20:00:00")])
 
     assert cli.main(["limits", "--plans", str(tmp_path / "none.json")]) == 1
     assert "none.json does not exist" in capsys.readouterr().err
@@ -677,7 +677,7 @@ def test_limits_without_usage_says_so(capsys):
 
 
 def test_limits_prints_json_for_scripts(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "load_records", lambda: [_call("2026-10-13T20:00:00")])
+    ledger.record([_call("2026-10-13T20:00:00")])
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
 

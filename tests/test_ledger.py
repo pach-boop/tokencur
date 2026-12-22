@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import fields
 
@@ -356,3 +357,92 @@ def test_schema_5_gains_the_ci_runs_table_and_keeps_its_rows(tmp_path, capsys):
     assert ledger.read_ci_runs(path) == []
     ledger.record_ci_runs([_ci_run()], path)
     assert ledger.read_ci_runs(path) == [_ci_run()]
+
+
+def _keep_in_schema_10(path, records):
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executemany(
+            f"INSERT INTO usage ({', '.join(ledger._FIELDS)}, first_seen) "
+            f"VALUES ({', '.join('?' * (len(ledger._FIELDS) + 1))})",
+            [(*ledger._key_fields(r), "2026-07-01T00:00:00Z") for r in records],
+        )
+
+
+HISTORY = [
+    _record("a", timestamp="2026-07-01T10:59:59.999Z", cwd="/home/dev/app"),
+    _record("b", timestamp="2026-07-01T10:00:00Z", output_tokens=7),
+    _record("c", timestamp="2026-07-01T13:30:00+02:00"),  # 11:30 UTC
+    _record("s1@t#aa", source="codex", timestamp="2026-07-01T10:15:00Z"),
+    _record("d", timestamp=""),
+    _record("e", timestamp="not a time", price_modifiers="fast"),
+]
+
+
+def test_schema_10_gains_the_calls_of_each_hour_and_keeps_its_rows(
+    ledger_of_schema, tmp_path, capsys
+):
+    path = ledger_of_schema(10)
+    _keep_in_schema_10(path, HISTORY)
+
+    assert {r.record_id: r for r in ledger.read(path)} == {
+        r.record_id: r for r in HISTORY
+    }
+
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT SUM(calls) FROM usage_hourly").fetchone() == (6,)
+    err = capsys.readouterr().err
+    assert "schema 11: added the calls of each hour" in err
+    assert "the next scan goes through every log once" in err
+    backup = tmp_path / "ledger.sqlite3.schema-10.bak"
+    with closing(sqlite3.connect(backup)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("SELECT COUNT(*) FROM usage").fetchone()[0] == len(HISTORY)
+    assert [
+        (s.timestamp, s.source, s.price_modifiers, s.calls, s.output_tokens)
+        for s in ledger.read_hourly(path)
+    ] == [
+        ("", "claude-code", "", 1, 50),
+        ("", "claude-code", "fast", 1, 50),
+        ("2026-07-01T10:00:00+00:00", "claude-code", "", 2, 57),
+        ("2026-07-01T10:00:00+00:00", "codex", "", 1, 50),
+        ("2026-07-01T11:00:00+00:00", "claude-code", "", 1, 50),
+    ]
+
+
+def test_of_runs_that_find_an_old_ledger_one_upgrades_it(
+    ledger_of_schema, tmp_path, capsys
+):
+    """Hooks and watchers start several runs at once after an upgrade."""
+    path = ledger_of_schema(10)
+    _keep_in_schema_10(path, HISTORY)
+
+    with ThreadPoolExecutor(8) as runs:
+        read = [runs.submit(ledger.read_hourly, path) for _ in range(8)]
+        sums = [run.result() for run in read]
+
+    assert all(each == sums[0] for each in sums) and len(sums[0]) == 5
+    assert capsys.readouterr().err.count("upgraded to schema 11") == 1
+
+
+def test_an_upgrade_cut_short_leaves_the_ledger_as_it_was(
+    ledger_of_schema, monkeypatch, capsys
+):
+    path = ledger_of_schema(10)
+    _keep_in_schema_10(path, HISTORY)
+    step = ledger._MIGRATIONS[10]
+
+    def dies(conn):
+        step(conn)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setitem(ledger._MIGRATIONS, 10, dies)
+        ledger.read(path)
+
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(usage)")}
+    assert "moment" not in columns
+    assert capsys.readouterr().err == ""
+    assert len(ledger.read(path)) == len(HISTORY)
+    assert "upgraded to schema 11" in capsys.readouterr().err

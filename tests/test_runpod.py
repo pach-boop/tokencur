@@ -274,12 +274,11 @@ def test_a_measured_charge_replaces_a_stated_one(tmp_path):
     assert ledger.read_charges(path) == [measured]
 
 
-def test_schema_9_charges_learn_which_quantities_were_stated(tmp_path, capsys):
-    path = tmp_path / "ledger.sqlite3"
+def test_schema_9_charges_learn_which_quantities_were_stated(
+    ledger_of_schema, tmp_path, capsys
+):
+    path = ledger_of_schema(9)
     with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute(ledger._V4_CHARGES)
-        conn.execute("ALTER TABLE charges ADD COLUMN list_usd REAL")
-        conn.execute("PRAGMA user_version = 9")
         for record_id, unit, detail in (
             ("pod-a@2026-09-27T00:00:00Z", "Hours", "50 GB disk"),
             (

@@ -5,6 +5,38 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-22
+
+### Changed
+
+- **`tokencur limits` costs what is new, not the whole history** (ADR 0024).
+  On the maintainer's 180,000 calls, a run with nothing new takes 0.13 s and
+  36 MB instead of 2.4 s and 395 MB, and one after two hours of work 0.46 s
+  instead of 2.9. Every command now takes in only the logs that changed and the
+  ones they share a call or a session with, and the ledger keeps its calls
+  added up by hour for `limits`, `report` and `budget`. Every figure is the
+  same as before.
+- **The ledger moves to schema 11**, after the usual backup copy, on the first
+  run. tokencur 0.18.0 and older refuse a ledger of that schema: if you run
+  tokencur from more than one place, upgrade them together.
+- **An upgrade reads the logs again only when what it takes from them
+  changed.** The scan cache was discarded with any edit to the code that reads
+  them, and two versions on one machine discarded each other's on every run.
+- **`scripts/benchmark.py` measures what a run costs** when nothing changed and
+  when a session grew, each stage in a process of its own with its own peak
+  memory. It no longer writes to your scan cache.
+
+### Fixed
+
+- **`limits` could imply a plan's limit from rounding.** When Claude Code's
+  meter moved while nothing was logged here, the readings share one usage
+  value, and a line through their last decimals gave a limit out of nothing.
+  Those readings now give none.
+- **A ledger that another tokencur is writing is no longer called damaged.** A
+  command that could not wait any longer said the file was unreadable and to
+  restore a backup or move it aside; it now says to try again in a moment, and
+  waits up to a minute before that instead of five seconds.
+
 ## [0.18.0] - 2026-12-21
 
 ### Added
