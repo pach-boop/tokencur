@@ -162,6 +162,10 @@ _NOT_APPLICABLE = dict.fromkeys(
     )
 )
 
+# Sources whose charges draw down credits bought beforehand. What was
+# billed is the purchase of those credits, which their bills leave out.
+_PREPAID_SOURCES = frozenset({"runpod"})
+
 # What a billed charge's unit meters, for SkuMeter.
 _METER_BY_UNIT = {"Hours": "time", "GB": "disk", "Requests": "requests"}
 
@@ -353,9 +357,14 @@ def fee_rows(fees: Iterable[SubscriptionFee]) -> Iterator[dict]:
 def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
     """FOCUS rows for billed charges: real money, not showback.
 
-    BilledCost and EffectiveCost are what the provider took. The unit
-    price is the amount over the quantity, and ContractedCost is that
-    price times the quantity: FOCUS checks that product exactly, and
+    EffectiveCost is what the provider took. BilledCost repeats it for
+    Anthropic's and OpenAI's cost reports. RunPod's charges draw down
+    prepaid credits, so they are billed at 0, as FOCUS asks where a
+    purchase already covers the charge (ADR 0027): the money was billed
+    when the credits were bought.
+
+    The unit price is the amount over the quantity, and ContractedCost is
+    that price times the quantity: FOCUS checks that product exactly, and
     dividing then multiplying back can be off the amount by a rounding
     unit. ListCost is built the same way from the list amount when the
     bill states one (Anthropic's cost report), else from the amount. A
@@ -379,6 +388,7 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
         listed = c.amount_usd if c.list_usd is None else c.list_usd
         list_price = listed / c.quantity if c.quantity else None
         list_cost = listed if list_price is None else list_price * c.quantity
+        prepaid = c.source in _PREPAID_SOURCES
         ai = c.source in ai_cost.SOURCES  # AI model usage, not compute
         if ai:
             sku = f"{c.source}/{c.resource_id}"
@@ -391,13 +401,13 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
             category, subcategory = "Compute", "Containers"
         yield {
             **_NOT_APPLICABLE,
-            "BilledCost": c.amount_usd,
+            "BilledCost": 0.0 if prepaid else c.amount_usd,
             "EffectiveCost": c.amount_usd,
             "ContractedCost": contracted,
             "ListCost": list_cost,
             "BillingAccountId": f"tokencur-{c.source}",
             "BillingAccountName": f"{c.provider} account",
-            "BillingAccountType": "API organization" if ai else "Prepaid credits",
+            "BillingAccountType": "Prepaid credits" if prepaid else "API organization",
             "BillingCurrency": "USD",
             "BillingPeriodStart": _fmt(period_start),
             "BillingPeriodEnd": _fmt(_next_month(period_start)),
@@ -411,7 +421,8 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
             "ConsumedUnit": c.unit,
             "ContractedUnitPrice": unit_price,
             "HostProviderName": c.provider,
-            # Prepaid credits: the provider issues no invoice per charge.
+            # Credits are drawn without an invoice, and the cost reports
+            # name none.
             "InvoiceDetailId": None,
             "InvoiceId": None,
             "InvoiceIssuerName": c.provider,

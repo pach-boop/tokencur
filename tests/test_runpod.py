@@ -70,11 +70,15 @@ def test_charges_are_kept_once_in_the_ledger(tmp_path):
         )
 
 
-def test_billed_charges_are_focus_compute_rows_with_real_billed_cost():
+def test_charges_are_focus_compute_rows_that_draw_down_prepaid_credits():
+    """What was billed is the purchase of the credits, not each charge that
+    draws them down: the money RunPod took is in EffectiveCost."""
     rows = list(charge_rows(runpod.iter_charges(EXPORT)))
 
     first = rows[0]
-    assert first["BilledCost"] == first["EffectiveCost"] == first["ListCost"] == 0.42
+    assert {row["BilledCost"] for row in rows} == {0.0}
+    assert first["BillingAccountType"] == "Prepaid credits"
+    assert first["EffectiveCost"] == first["ListCost"] == 0.42
     assert (first["ServiceCategory"], first["ServiceName"]) == (
         "Compute",
         "RunPod Pods",
@@ -90,19 +94,19 @@ def test_billed_charges_are_focus_compute_rows_with_real_billed_cost():
     assert (disk_only["ConsumedQuantity"], disk_only["ConsumedUnit"]) == (20.0, "GB")
     assert disk_only["ListUnitPrice"] == pytest.approx(0.0125 / 20)
     assert (disk_only["SkuId"], disk_only["SkuMeter"]) == ("runpod/gb", "GPU pod disk")
-    assert disk_only["BilledCost"] == 0.0125
+    assert disk_only["EffectiveCost"] == 0.0125
 
 
 def test_list_and_contracted_cost_are_the_unit_price_times_the_quantity():
     """FOCUS checks cost = unit price x quantity exactly. 0.07 / 1.1 * 1.1
     is not 0.07 in floating point, so ListCost and ContractedCost come
-    from the unit price; BilledCost stays what RunPod took."""
+    from the unit price; EffectiveCost stays what RunPod took."""
     charge = next(runpod.iter_charges(EXPORT))
     odd = dataclasses.replace(charge, quantity=1.1, amount_usd=0.07)
 
     (row,) = charge_rows([odd])
 
-    assert row["BilledCost"] == row["EffectiveCost"] == 0.07
+    assert row["EffectiveCost"] == row["PricingCurrencyEffectiveCost"] == 0.07
     for cost, price in (
         ("ListCost", "ListUnitPrice"),
         ("ContractedCost", "ContractedUnitPrice"),
@@ -210,7 +214,7 @@ def test_network_volumes_are_their_own_service_and_focus_storage_rows():
         "runpod/network-volume/hours",
         "network volume time",
     )
-    assert row["BilledCost"] == 0.0467
+    assert (row["BilledCost"], row["EffectiveCost"]) == (0.0, 0.0467)
     assert row["ListCost"] == pytest.approx(0.0467)
 
 
