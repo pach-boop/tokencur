@@ -49,6 +49,24 @@ def test_caching_roi_flags_unamortized_writes():
     assert "not being amortized" in rec.detail
 
 
+def test_caching_roi_saves_nothing_on_a_write_with_no_price_of_its_own():
+    # GPT-5.4: input $2.50/MTok, cache read $0.25, no price for a write.
+    records = [
+        _record(
+            "gpt-5.4",
+            cache_read_tokens=4_000_000,  # paid $1, would have been $10
+            cache_write_5m_tokens=1_000_000,  # the $2.50 of any input
+            cache_write_1h_tokens=1_000_000,
+            source="codex",
+        )
+    ]
+
+    (rec,) = caching_roi(records)
+
+    assert rec.baseline_usd == pytest.approx(15.0)
+    assert rec.savings_usd == pytest.approx(9.0)
+
+
 def test_rightsizing_prices_same_mix_one_tier_down():
     # Fable ($10/$50) -> Opus ($5/$25): same mix costs exactly half.
     records = [

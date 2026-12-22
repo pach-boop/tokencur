@@ -193,7 +193,19 @@ _IDENTITY_TYPES = (
 )
 
 # What a billed charge's unit meters, for SkuMeter.
-_METER_BY_UNIT = {"Hours": "time", "GB": "disk", "Requests": "requests"}
+_METER_BY_UNIT = {
+    "Hours": "time",
+    "GB": "disk",
+    "GiB-Hours": "storage",
+    "Requests": "requests",
+}
+
+# What the tokens of a line of OpenAI's costs report are, by the end of its
+# line item: "gpt-6.3-astra, input_tokens". Any other end does not say.
+_TOKENS_OF_LINE_ITEM = {
+    ", input_tokens": {"TokenDirection": "Input", "x_TokenType": "input"},
+    ", output_tokens": {"TokenDirection": "Output", "x_TokenType": "output"},
+}
 
 _PROVIDER_BY_SOURCE = {
     "claude-code": "Anthropic",
@@ -215,13 +227,13 @@ _BUCKETS = (
         "cache_write_5m_tokens",
         "cache-write-5m",
         "cache write (5m TTL) tokens",
-        "cache_write_5m",
+        "written_5m",
     ),
     (
         "cache_write_1h_tokens",
         "cache-write-1h",
         "cache write (1h TTL) tokens",
-        "cache_write_1h",
+        "written_1h",
     ),
 )
 
@@ -236,6 +248,7 @@ _PRICE_PROPERTIES = {
     "input": {"TokenDirection": "Input", "TokenCacheAction": "Uncached"},
     "output": {"TokenDirection": "Output"},
     "cache-read": {"TokenDirection": "Input", "TokenCacheAction": "Read"},
+    "cache-write": {"TokenDirection": "Input", "TokenCacheAction": "Write"},
     "cache-write-5m": {"TokenDirection": "Input", "TokenCacheAction": "Write"},
     "cache-write-1h": {"TokenDirection": "Input", "TokenCacheAction": "Write"},
 }
@@ -243,6 +256,7 @@ _CUSTOM_PRICE_PROPERTIES = {
     "input": {"x_TokenType": "input"},
     "output": {"x_TokenType": "output"},
     "cache-read": {"x_TokenType": "cache read"},
+    "cache-write": {"x_TokenType": "cache write"},
     "cache-write-5m": {"x_TokenType": "cache write", "x_CacheTtl": "5m"},
     "cache-write-1h": {"x_TokenType": "cache write", "x_CacheTtl": "1h"},
 }
@@ -252,8 +266,11 @@ _CUSTOM_PRICE_PROPERTIES = {
 _LONG_PROMPT_ID = f"prompt-over-{LONG_PROMPT_TOKENS // 1000}k"
 
 # Sources whose logs count the tokens written to the cache apart from the
-# other input. Codex's do not.
+# other input. Codex's do since July 2026, and a record does not say whether
+# its log did.
 _COUNTS_CACHE_WRITES = frozenset({"claude-code", "kimi-code"})
+# Sources whose logs say how long what was written is kept.
+_SAYS_CACHE_TTL = frozenset({"claude-code"})
 
 
 # Model developers by model name, for SkuPriceDetails' ModelDeveloper:
@@ -457,6 +474,10 @@ def charge_rows(charges: Iterable[BilledCharge]) -> Iterator[dict]:
             category, subcategory = "AI and Machine Learning", "Generative AI"
             if c.resource_type == "AI model":
                 details = _to_json(_model_properties(c.resource_id))
+            elif c.unit == "Tokens":
+                for end_of_item, tokens in _TOKENS_OF_LINE_ITEM.items():
+                    if c.resource_id.endswith(end_of_item):
+                        details = _to_json(tokens)
             if fields.get("inference_geo") == "us":
                 region = _US_REGION
         elif c.resource_type == "network volume":
@@ -661,6 +682,11 @@ def _record_rows(
         quantity = getattr(record, attribute)
         if not quantity:
             continue
+        if (
+            attribute == "cache_write_5m_tokens"
+            and record.source not in _SAYS_CACHE_TTL
+        ):
+            sku_suffix, label = "cache-write", "cache write tokens"
         priced = quantity / 1_000_000  # in PricingUnit
         unit_price = getattr(rates, rate_attribute)
         contracted_price = unit_price * contracted

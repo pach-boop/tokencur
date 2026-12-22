@@ -200,6 +200,26 @@ def test_token_properties_follow_focus_1_5_ai_model_billing():
         assert all(k in focus_keys or k.startswith("x_") for k in properties)
 
 
+def test_a_cache_write_says_how_long_it_is_kept_only_when_the_log_does():
+    """Claude Code logs it. OpenAI keeps what is written 30 minutes or 12
+    hours, and Codex's logs do not say which."""
+    calls = [_record(), _record(source="codex", model="gpt-5.6-sol")]
+    claude, codex = (
+        row for row in to_focus_rows(calls) if "cache-write" in row["SkuId"]
+    )
+
+    assert claude["SkuId"] == "claude-opus-4-8/cache-write-5m"
+    assert json.loads(claude["SkuPriceDetails"])["x_CacheTtl"] == "5m"
+    assert codex["SkuId"] == "gpt-5.6-sol/cache-write"
+    assert codex["SkuMeter"] == "cache write tokens"
+    details = json.loads(codex["SkuPriceDetails"])
+    assert (details["TokenDirection"], details["TokenCacheAction"]) == (
+        "Input",
+        "Write",
+    )
+    assert "x_CacheTtl" not in details
+
+
 def test_cached_tokens_are_not_also_counted_as_uncached_input():
     """1.5: ConsumedQuantity on a row with neither "Read" nor "Write" does
     not count a token a Read or Write row counts. The input row holds only

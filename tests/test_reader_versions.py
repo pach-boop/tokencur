@@ -31,7 +31,7 @@ PACKAGE = Path(tokencur.__file__).parent
 KNOWN = {
     ("claude-code", "read"): (1, "8b5ce9ec0a38d889", "50f01cf0d930e072"),
     ("claude-code", "join"): (1, "7ddaa74847db440c", "1d321cb986008465"),
-    ("codex", "read"): (1, "504090c6d9a2c980", "381a821eacaef67b"),
+    ("codex", "read"): (2, "324b97fced4e969a", "381a821eacaef67b"),
     ("codex", "join"): (1, "ee9075a989c85c68", "cf69a4ac24ccd512"),
     ("kimi-code", "read"): (1, "960a8ccd47e7d99d", "b5848129e4ec6a55"),
     ("kimi-code", "join"): (1, "cf54208a3928a3d0", "24625dbead040dad"),

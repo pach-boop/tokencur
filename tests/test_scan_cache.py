@@ -390,7 +390,7 @@ def test_each_source_keeps_its_own_part_of_the_cache(
     assert reads == ["a.jsonl", "b.jsonl"]
     assert rollout_reads == ["rollout-a.jsonl", "rollout-b.jsonl"]
     # Another version of one source's reader reads only its files again.
-    _use(monkeypatch, codex, 2)
+    _use(monkeypatch, codex, codex.READER.read_version + 1)
     _codex_scan(rollouts)
     _scan(logs)
     assert rollout_reads == ["rollout-a.jsonl", "rollout-b.jsonl"] * 2
