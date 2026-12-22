@@ -14,6 +14,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
+#: A prompt over this many tokens pays another price on a model priced by
+#: prompt length (Claude Haiku 5.5).
+LONG_PROMPT_TOKENS = 100_000
+
 
 # slots: no per-instance __dict__. A full history is held in memory as
 # a list of these; most of its size is the strings themselves.
@@ -53,6 +57,17 @@ class UsageRecord:
     def date(self) -> str:
         """UTC calendar day of the call, as logged (``YYYY-MM-DD``)."""
         return self.timestamp[:10]
+
+    @property
+    def prompt_tokens(self) -> int:
+        """The call's prompt length: every input token, cache reads and
+        writes included, which is what a price by prompt length counts."""
+        return (
+            self.input_tokens
+            + self.cache_read_tokens
+            + self.cache_write_5m_tokens
+            + self.cache_write_1h_tokens
+        )
 
 
 @dataclass(frozen=True, slots=True)
