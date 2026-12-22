@@ -217,7 +217,7 @@ FOCUS has no property for these, so `SkuPriceDetails` has its own. All are text.
 | Prompts, replies and tool calls | Never extracted from the logs ([ADR 0006](adr/0006-metadata-only-and-no-runtime-dependencies.md)) |
 | The working directory of a call | Kept in the local ledger only. `SubAccountId` has the project as the agent names it, and Claude Code's name spells out the path of its folder |
 | The minute and second of a call | Its row covers the hour it was made in |
-| Names and e-mail addresses in a cost report | Personal data, never stored |
+| The name and e-mail address next to an id in a cost report | Personal data, never stored. Ids are exported as they are, and a Google Cloud one can be an address itself (`user:…`) |
 | Ids of log entries and report lines | They only keep a call or a line from being counted twice |
 
 ## Run the checks

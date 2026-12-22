@@ -98,7 +98,12 @@
   `~/.local/share/tokencur/raw/`, readable by their owner only.
   `tokencur import runpod FILE` keeps from each row the pod id, the
   billing period, the amount, the GPU time and the disk billed, in the
-  ledger. A CI capture holds, for each run, only its id and attempt, its
+  ledger. `tokencur import anthropic-cost FILE` and `openai-costs FILE` keep
+  each line's period and amounts and the labels and ids it is split by, and
+  the FOCUS export has them. In a report split by person those are the ids of
+  users, service accounts and API keys: never a key's secret, nor the name and
+  e-mail address next to an id, though a Google Cloud id can be an e-mail
+  address itself. A CI capture holds, for each run, only its id and attempt, its
   event, status and conclusion, the commit it checked out with that
   commit's tree hash, and its times: never a commit message, a name, an
   email, a branch or a job log. `tokencur import github-ci FILE` keeps
