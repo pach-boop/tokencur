@@ -28,12 +28,14 @@ online refresh, and user-defined per-model price overrides via config file.
 **[focus_validator](https://github.com/finopsfoundation/focus_validator)** — the FinOps
 Foundation's own validator for checking datasets against the FOCUS spec.
 
-**Take:** run the validator against tokencur's output in CI. "Validated by the
-Foundation's own tooling on every commit" is the strongest conformance claim available
-to an independent project.
+**Take:** run the validator against tokencur's output in CI. That is a check, not a
+proof: it leaves hundreds of rules unevaluated, and what tokencur does with those is in
+[focus-conformance.md](focus-conformance.md). Say "checked by the Foundation's
+validator", never "conformant".
 
 **[FOCUS_Spec](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec)** — the
-spec source, including the token/credit billing columns and the OpenAI usage example.
+spec source. Since 1.5 it has AI model billing: token properties for `SkuPriceDetails`,
+with examples of prompt caching in an appendix.
 Normalizer column mapping must cite spec sections in docstrings.
 
 ## 3. Upstream target — mirror their architecture before the PR (phase 7)
@@ -75,7 +77,7 @@ Related Work.
 ## 5. Reference implementations to study, not copy
 
 - **[OpenCost's OpenAI plugin](https://opencost.io/docs/integrations/plugins/openai)** —
-  the closest FOCUS-conformant open implementation. Study its token→FOCUS column
+  the closest open implementation. Study its token→FOCUS column
   mapping decisions before writing ours; diverge knowingly, and document divergences.
 - **Finout / Vantage / CloudZero** — closed-source proof that enterprises pay for
   exactly this pipeline. Market signal for the case study, nothing to import.
@@ -85,8 +87,7 @@ Related Work.
 
 ## Priority order (judgment)
 
-1. **focus_validator in CI** — cheapest, highest-credibility win; unblocks honest
-   "FOCUS-conformant" claims (phase 3 gate).
+1. **focus_validator in CI** — cheapest, highest-credibility win (phase 3 gate).
 2. **LiteLLM-backed pricing loader** — removes the biggest maintenance liability
    before multi-provider ingestion lands.
 3. **Anthropic Admin API ingester** — first *billed-cost* source, the connector

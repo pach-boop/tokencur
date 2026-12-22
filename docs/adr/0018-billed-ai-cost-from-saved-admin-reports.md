@@ -105,8 +105,14 @@ groups contributes their full usage to each of those groups' rows", so its
 rows add up to more than was billed.
 
 OpenAI's report also states a quantity and its unit now, when it is split
-by line item. They are not read yet: those lines are still stated over
-their period.
+by line item. Since 0.19.1 that is the charge's quantity: thousands of
+tokens as tokens, seconds and minutes as hours, the other units as they
+are. A line in a unit OpenAI's reference does not list, or in none, is
+still stated over its period. The report gives each line's amount at list
+prices too, for days since 2026-12-17: that is its `ListCost`. Its `model`
+and `token_type` are not read: they describe a line item, and in the
+charge's id they would make one line two charges, before and after OpenAI
+added them.
 
 [ADR 0027](0027-billed-cost-is-what-was-billed.md) also puts the workspace
 or project, the user or service account and the API key of a line in
