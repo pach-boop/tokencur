@@ -1,9 +1,17 @@
 name: price-watch
 
-# Daily refresh of the vendored LiteLLM pricing snapshot. Commits only
-# when the snapshot changes, with a message that says what moved (rate
-# moves, models added, retired upstream), then regenerates the public
-# price card, whose change log is that git history.
+# Two daily looks at published prices, one job each, so neither stops the
+# other.
+#
+# refresh: the vendored LiteLLM pricing snapshot. Commits only when the
+# snapshot changes, with a message that says what moved (rate moves,
+# models added, retired upstream), then regenerates the public price
+# card, whose change log is that git history.
+#
+# page: Anthropic's own pricing page against the curated card
+# (scripts/price_page_watch.py, ADR 0025). Keeps one issue, labelled
+# price-page-watch, saying what differs; it never edits the card, which a
+# person does (ADR 0011).
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -45,3 +53,21 @@ jobs:
           git add docs/prices
           git commit -m "docs(prices): regenerate the price card"
           git push
+
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # the price-page-watch issue and its label
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Compare the page with the card; open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/price_page_watch.py

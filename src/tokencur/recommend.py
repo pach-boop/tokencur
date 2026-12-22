@@ -20,13 +20,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from tokencur.pricing import (
-    ModelRates,
+    cost_at,
     rates_for,
+    rates_for_call,
     rates_for_record,
     record_day,
-    with_modifiers,
 )
-from tokencur.records import UsageRecord
+from tokencur.records import LONG_PROMPT_TOKENS, UsageRecord
 
 # Curated "one tier down" pairs. Only emitted when the sibling is
 # actually cheaper on both input and output at list rates.
@@ -57,16 +57,6 @@ class Recommendation:
     @property
     def savings_pct(self) -> float:
         return 100 * self.savings_usd / self.baseline_usd if self.baseline_usd else 0.0
-
-
-def _cost(record: UsageRecord, rates: ModelRates) -> float:
-    return (
-        record.input_tokens * rates.input
-        + record.output_tokens * rates.output
-        + record.cache_read_tokens * rates.cache_read
-        + record.cache_write_5m_tokens * rates.cache_write_5m
-        + record.cache_write_1h_tokens * rates.cache_write_1h
-    ) / 1_000_000
 
 
 def caching_roi(records: Iterable[UsageRecord]) -> list[Recommendation]:
@@ -122,15 +112,21 @@ def model_rightsizing(records: Iterable[UsageRecord]) -> list[Recommendation]:
         sibling = DOWNSIZE.get(r.model.split("/")[-1])
         if sibling is None:
             continue
-        rates, sibling_rates = rates_for_record(r), rates_for(sibling, record_day(r))
+        rates = rates_for_record(r)
+        # The cheaper model would read the same prompt, with the same
+        # region and batch options, at standard speed: fast mode is an
+        # Opus option.
+        sibling_rates = rates_for_call(
+            sibling,
+            record_day(r),
+            _without_fast(r.price_modifiers),
+            r.prompt_tokens > LONG_PROMPT_TOKENS,
+        )
         if rates is None or sibling_rates is None:
             continue
-        # The cheaper model would run with the same region and batch
-        # options, at standard speed: fast mode is an Opus option.
-        sibling_rates = with_modifiers(sibling_rates, _without_fast(r.price_modifiers))
         acc = sums.setdefault(r.model, [0.0, 0.0])
-        acc[0] += _cost(r, rates)
-        acc[1] += _cost(r, sibling_rates)
+        acc[0] += cost_at(rates, r)
+        acc[1] += cost_at(sibling_rates, r)
     out = []
     for model, (current, downsized) in sums.items():
         sibling = DOWNSIZE[model.split("/")[-1]]

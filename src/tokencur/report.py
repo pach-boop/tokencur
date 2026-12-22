@@ -19,7 +19,14 @@ import sys
 from collections import defaultdict
 
 from tokencur.focus import provider_for
-from tokencur.pricing import provenance, record_cost_usd
+from tokencur.pricing import (
+    Estimate,
+    add_up,
+    provenance,
+    proxy_for,
+    record_cost_usd,
+    value_or_estimate,
+)
 from tokencur.records import BilledCharge, UsageRecord, parse_timestamp
 from tokencur.terminal import table
 
@@ -34,11 +41,15 @@ def summarize(
     """The terminal report. ``discounts`` (provider -> fraction off list)
     add a contracted total; ``fx`` (currency, units per USD, given by the
     user) adds the totals converted at that rate. ``charges`` (billed by
-    providers: real money) get their own total, never added to showback."""
+    providers: real money) get their own total, never added to showback.
+    A model without a published price is in no total: its calls are counted
+    apart, with an estimate where an older relative allows one. The curated
+    card's proxy rates are in the totals, and named (ADR 0002)."""
     by_model: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     by_day: dict[str, float] = defaultdict(float)
     by_source: dict[str, float] = defaultdict(float)
     unpriced: dict[str, int] = defaultdict(int)
+    estimates: list[Estimate] = []
     total_cost = 0.0
     contracted = 0.0
 
@@ -46,6 +57,8 @@ def summarize(
         cost = record_cost_usd(r)
         if cost is None:
             unpriced[r.model] += 1
+            if (worth := value_or_estimate(r)) is not None:
+                estimates.append(Estimate(r.model, worth.relative, 1, worth.usd))
             continue
         by_source[r.source] += cost
         agg = by_model[r.model]
@@ -120,9 +133,15 @@ def summarize(
             )
         if fx:
             lines.append(_converted(billed, fx))
+    for model, agg in sorted(by_model.items()):
+        if stand_in := proxy_for(model):
+            estimate = Estimate(model, stand_in, int(agg["calls"]), agg["cost"])
+            lines.append(f"estimate, in the totals above: {estimate}")
     if unpriced:
         pairs = ", ".join(f"{m} x{n}" for m, n in sorted(unpriced.items()))
         lines.append(f"unpriced usage (model not in rate card): {pairs}")
+    for estimate in add_up(estimates):
+        lines.append(f"  estimate, in no total above: {estimate}")
     return "\n".join(lines)
 
 

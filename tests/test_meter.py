@@ -758,6 +758,25 @@ def test_the_json_gives_a_model_limit_under_the_week():
     assert fable["meter"]["limit"] == 50.0
 
 
+def test_a_model_limit_counts_an_unpriced_version_of_it_as_an_estimate():
+    """A new Fable draws on Fable's own limit before anyone has its price."""
+    new = [
+        replace(r, model="claude-fable-5-0") if "fable" in r.model else r
+        for r in FABLE_RECORDS
+    ]
+    worth = sum(5 * r.input_tokens / 500_000 for r in new if "fable" in r.model)
+
+    result = limits.limits(new, [], None, NOW, readings=WEEK_READINGS)
+
+    fable = result.models["Fable"]
+    assert fable.value_estimated == fable.value == pytest.approx(worth)
+    amount = f"${worth:,.2f} (${worth:,.2f} of it estimated) of Fable's usage value"
+    assert amount in limits.render(result, tz=UTC)
+    week = limits.as_dict(result)["windows"]["seven_day"]
+    assert week["usage_value_estimated"] == round(worth, 2)
+    assert week["models"]["Fable"]["usage_value_estimated"] == round(worth, 2)
+
+
 def test_without_a_model_limit_the_week_lists_none():
     result = limits.limits(FABLE_RECORDS, [], None, NOW, readings=WEEK_READINGS[:1])
 

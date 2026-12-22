@@ -9,7 +9,9 @@ ledger):
 - the ledger: schema, records per source, retired rows, SQLite integrity,
   how many records name the directory they ran in (cost per commit);
 - pricing: the curated card's date, the snapshot's fetch date and its
-  SHA-256 (compare it with the attested release asset), unpriced models;
+  SHA-256 (compare it with the attested release asset); the models of the
+  ledger without a price, each with the older relative whose rates
+  estimate it, if it has one (ADR 0025);
 - reconciliation: tokencur's value of Claude Code sessions against the
   cost Claude Code itself counted for them (see ``tokencur.reconcile``);
 - plan limits: whether Claude Code's ``/usage`` meter and the stubs it
@@ -30,7 +32,7 @@ from pathlib import Path
 from tokencur import ledger
 from tokencur.ingest import claude_code
 from tokencur.ingest.stats import ScanStats
-from tokencur.pricing import provenance, rates_for
+from tokencur.pricing import older_relative, provenance, rates_for
 from tokencur.reconcile import Reconciliation, reconcile
 from tokencur.records import UsageRecord
 from tokencur.sources import DEFAULT_SOURCES, Source
@@ -244,16 +246,22 @@ def _render_reconciliation(r: Reconciliation | None) -> list[str]:
         f"  {r.sessions:,} sessions closed with counters: tokencur values their "
         f"calls at ${r.tokencur_usd:,.2f}, Claude Code counted ${r.agent_usd:,.2f}"
     )
-    lines.append(
-        f"  tokencur sees {r.coverage:.1%}; the rest is in calls the "
-        "transcripts never record:"
-    )
-    lines.append(
-        f"    main models: ${r.counted_usd - r.tokencur_usd:,.2f} beyond the "
-        "calls their transcripts hold"
-    )
+    if r.coverage is not None:
+        lines.append(
+            f"  tokencur sees {r.coverage:.1%}; the rest is in calls the "
+            "transcripts never record:"
+        )
+        lines.append(
+            f"    main models: ${r.counted_usd - r.tokencur_usd:,.2f} beyond the "
+            "calls their transcripts hold"
+        )
     for model, cost in r.unseen_usd.items():
         lines.append(f"    {model}: ${cost:,.2f}, no call in any transcript")
+    for model, cost in r.unpriced_usd.items():
+        lines.append(
+            f"  not compared: {model}, which has no published price here "
+            f"(Claude Code counted ${cost:,.2f})"
+        )
     return lines
 
 
@@ -343,8 +351,17 @@ def render(d: Diagnosis) -> str:
             )
         if k.charges:
             lines.append(f"  {k.charges:,} billed charges, ${k.billed_usd:,.2f}")
-        unpriced = ", ".join(f"{m} x{n}" for m, n in sorted(k.unpriced.items()))
-        lines.append(f"  unpriced models: {unpriced or 'none'}")
+        lines.append(f"  unpriced models: {len(k.unpriced) or 'none'}")
+        for model, n in sorted(k.unpriced.items()):
+            relative = older_relative(model)
+            lines.append(
+                f"    {model} x{n}, in no total: "
+                + (
+                    f"estimated at {relative} rates, its nearest older price"
+                    if relative
+                    else "no older relative with a price to estimate it by"
+                )
+            )
     lines += [
         "",
         "pricing",

@@ -140,6 +140,35 @@ def test_curated_card_is_in_mtok_units():
     assert rows["claude-opus-4-8"]["output"] == 25.0
 
 
+def test_a_model_priced_by_prompt_length_shows_both_prices():
+    rows = [r for r in curated_card() if r["model"] == "claude-haiku-5-5"]
+
+    assert [(r["note"], r["input"], r["output"]) for r in rows] == [
+        ("prompts up to 100,000 tokens", 0.10, 0.50),
+        ("prompts over 100,000 tokens", 0.50, 2.50),
+    ]
+    page = render_html(curated_card(), snapshot_meta(), [])
+    for row in rows:
+        assert row["note"] in page
+
+
+def test_a_proxy_rate_does_not_read_as_a_published_price():
+    """The card values one Kimi alias at another model's rates (ADR 0002);
+    the page used to list it like any published price."""
+    from tokencur.pricing import RATE_CARD, RATE_CARD_PROXIES
+
+    notes = {r["model"]: r["note"] for r in curated_card()}
+
+    assert set(RATE_CARD_PROXIES) <= set(RATE_CARD)
+    for model, stand_in in RATE_CARD_PROXIES.items():
+        assert notes[model] == f"no published price: {stand_in} rates"
+    assert not notes["claude-opus-5-6"]
+    # Whatever is on the card and not Anthropic's has to be declared one.
+    assert {m for m in RATE_CARD if not m.startswith("claude-")} == set(
+        RATE_CARD_PROXIES
+    )
+
+
 class TestWhatTheBotSays:
     """The price-watch bot used to title every refresh "rates changed
     upstream"; in the real history 17 of 28 refreshes only added or

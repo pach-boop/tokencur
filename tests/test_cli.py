@@ -153,6 +153,23 @@ def test_export_reports_what_it_skipped(tmp_path, capsys):
     assert "skipped undated usage: 1 records" in err
 
 
+def test_export_leaves_out_what_could_only_be_estimated(tmp_path, capsys):
+    """A cost file holds published prices. A model whose relative has one
+    (ADR 0025) is skipped and counted like any other without its own."""
+    log = tmp_path / "logs" / "workspace" / "new.jsonl"
+    _session(log, "req_new", "2026-09-15T12:00:00.000Z")
+    log.write_text(
+        log.read_text(encoding="utf-8").replace("claude-opus-4-8", "claude-opus-4-9"),
+        encoding="utf-8",
+    )
+
+    assert cli.main(["export", str(tmp_path / "out.csv"), str(tmp_path / "logs")]) == 0
+
+    err = capsys.readouterr().err
+    assert "wrote 0 FOCUS charge rows" in err
+    assert "skipped unpriced usage: claude-opus-4-9 x1" in err
+
+
 @pytest.mark.usefixtures("logs")
 def test_recommend_runs_through_the_cli_and_its_old_entry_point(capsys):
     from tokencur import recommend_cli

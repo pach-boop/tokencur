@@ -5,6 +5,48 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+### Added
+
+- **A new model no longer goes blind** (ADR 0025). Until a model has a
+  published price, its calls stay out of every total, as before, and are now
+  also estimated at the rates of its nearest older relative: the latest priced
+  model of the same Claude family or GPT line. `limits` includes the estimate
+  in its windows and ceilings and says how much of each figure it is, because
+  a gauge that leaves a model out reads near zero: on the maintainer's ledger,
+  without Claude Opus 5.6's price, a five-hour window at 10% of its limit reads
+  2%. `report` shows it on a line of its own, outside the total, and `doctor`
+  names each unpriced model with its relative. The FOCUS export still leaves
+  those calls out and says how many. `limits --json` adds
+  `usage_value_estimated` to each window, and `estimates` and `unpriced`.
+- **The curated card is compared with Anthropic's pricing page every day.** A
+  new job in the price-watch action (`scripts/price_page_watch.py`) reads the
+  page's model table and keeps one issue open while the two differ: a model
+  the card lacks, a rate that is not the page's, or a row it could not read.
+  It never edits the card.
+- **Prices by prompt length.** Claude Haiku 5.5 is on the curated card with both
+  its prices: $0.10/$0.50 per million input/output tokens up to 100,000 tokens
+  of prompt, $0.50/$2.50 over it, cache reads and writes counted in the length
+  and priced to match. In the FOCUS export the higher one is a SKU price of its
+  own (`.../prompt-over-100k`), and both name their tier in `SkuPriceDetails`
+  as `x_PromptLength`.
+
+### Changed
+
+- **The report and the price card name the card's one proxy rate.** Kimi's
+  coding alias has no published price and is valued at Kimi K2.6's; it counted
+  like any other price.
+
+### Fixed
+
+- **Haiku 5.5 calls with prompts over 100,000 tokens were valued at a fifth of
+  their price**, because the community snapshot holds only the lower one. The
+  observatory's edition of 2026-11-14 published $0.07 for the model; the same
+  calls come to $0.15, and its next edition says so.
+- **`doctor` no longer takes a model without a price for missing calls.** It
+  blamed the log format when the calls were there and only their price was not.
+- **`limits` names the calls it leaves out for want of a price over the last
+  seven days too**, the span its pace is measured on.
+
 ## [0.17.1] - 2026-12-21
 
 ### Fixed

@@ -31,6 +31,11 @@ API-equivalent usage value:
 These are estimates by nature. Limits are not priced like the API, and
 usage the logs do not hold (claude.ai chat, Claude Code's own background
 calls) draws on the same limits. Only Claude Code usage is measured.
+
+A gauge that leaves calls out reads low, and says there is room when
+there is none. So a model without a published price counts here at the
+rates of its older relative, and every figure it enters says how much of
+it is that (ADR 0025).
 """
 
 from __future__ import annotations
@@ -44,7 +49,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 
 from tokencur.observatory import plans_of
-from tokencur.pricing import provenance, record_cost_usd
+from tokencur.pricing import Estimate, add_up, provenance, value_or_estimate
 from tokencur.records import LimitHit, MeterReading, UsageRecord, parse_timestamp
 
 #: The windows tokencur knows, by the ``rateLimitType`` Claude Code logs.
@@ -103,6 +108,7 @@ class Ceiling:
     plan: str  # the plan in force that day, "" when unknown
     spans_plans: bool = False  # the window began under another plan
     own_limit_value: float = 0.0  # of ``value``, models with a limit of their own
+    value_estimated: float = 0.0  # of ``value``, models without a published price
 
 
 @dataclass(frozen=True)
@@ -124,6 +130,7 @@ class Window:
     own_limit_value: float = 0.0  # of ``value``, models with a limit of their own
     reset_early: bool = False  # starts at the meter's last reading before a reset
     meter_carried: bool = False  # value per point from the line before that reset
+    value_estimated: float = 0.0  # of ``value``, models without a published price
 
 
 @dataclass(frozen=True)
@@ -149,6 +156,8 @@ class Limits:
     plans_from: str = ""  # where the plans were read, for the view
     implausible: int = 0  # hits left out: their reset does not fit the window
     unpriced: dict[str, int] = field(default_factory=dict)  # model -> calls
+    #: calls valued at an older relative's rates, and counted in the figures
+    estimates: list[Estimate] = field(default_factory=list)
     #: a model's own weekly limit, by the model's name in the meter
     models: dict[str, Window] = field(default_factory=dict)
     mix: Mix | None = None  # how the five-hour limit weighs those models
@@ -178,15 +187,19 @@ class _Timeline:
     def __init__(self, records: list[UsageRecord]) -> None:
         points = []
         self.unpriced: list[tuple[datetime, str]] = []
+        self.estimated: list[tuple[datetime, Estimate]] = []
         for r in records:
             moment = parse_timestamp(r.timestamp)
             if r.source != _SOURCE or moment is None:
                 continue
-            cost = record_cost_usd(r)
-            if cost is None:
+            worth = value_or_estimate(r)
+            if worth is None:
                 self.unpriced.append((moment, r.model))
-            else:
-                points.append((moment, cost))
+                continue
+            points.append((moment, worth.usd))
+            if worth.relative:
+                estimate = Estimate(r.model, worth.relative, 1, worth.usd)
+                self.estimated.append((moment, estimate))
         points.sort(key=lambda p: p[0])
         self.times = [t for t, _ in points]
         self._sums = [0.0]
@@ -199,6 +212,13 @@ class _Timeline:
             return 0.0
         lo, hi = bisect_left(self.times, start), bisect_left(self.times, end)
         return self._sums[hi] - self._sums[lo]
+
+    def estimates(self, start: datetime, end: datetime) -> list[Estimate]:
+        """The part of ``value`` at an older relative's rates, by model."""
+        return add_up(e for moment, e in self.estimated if start <= moment < end)
+
+    def value_estimated(self, start: datetime, end: datetime) -> float:
+        return sum((e.usd for e in self.estimates(start, end)), 0.0)
 
 
 def limits(
@@ -254,6 +274,7 @@ def limits(
                 plan=plan,
                 spans_plans=plan != _plan_at(plans, start.astimezone(tz).date()),
                 own_limit_value=own_timeline.value(start, hit_at),
+                value_estimated=timeline.value_estimated(start, hit_at),
             )
         )
     ceilings.sort(key=lambda c: c.hit_at)
@@ -280,6 +301,10 @@ def limits(
         kind: _with_meter(window, meter.get(kind), timeline)
         for kind, window in current.items()
     }
+    for kind, window in current.items():
+        if window is not None:
+            estimated = timeline.value_estimated(window.start, now)
+            current[kind] = replace(window, value_estimated=estimated)
     if (five := current["five_hour"]) is not None:
         current["five_hour"] = replace(
             five,
@@ -300,9 +325,11 @@ def limits(
         for kind, reading in sorted(meter.items())
         if kind.startswith("seven_day:")
     }
-    starts = [c.resets_at - WINDOWS[c.kind] for c in ceilings]
+    # Everything shown is measured from the earliest of these on.
+    starts = [now - timedelta(days=_PACE_DAYS)]
+    starts += [c.resets_at - WINDOWS[c.kind] for c in ceilings]
     starts += [w.start for w in current.values() if w is not None]
-    shown_from = min(starts, default=now)
+    shown_from = min(starts)
     unpriced: dict[str, int] = {}
     for moment, model in timeline.unpriced:
         if shown_from <= moment < now:
@@ -318,6 +345,7 @@ def limits(
         plans_from=plans_from,
         implausible=implausible,
         unpriced=unpriced,
+        estimates=timeline.estimates(shown_from, now),
         models=models,
         mix=mix,
     )
@@ -346,6 +374,7 @@ def _model_week(
         blocked=meter.percent >= 100,
         estimated=False,
         reset_early=meter.since is not None,
+        value_estimated=timeline.value_estimated(start, now),
     )
     return _with_meter(window, meter, timeline) or window
 
@@ -707,6 +736,11 @@ def render(result: Limits, tz: tzinfo | None = None) -> str:
             f"limit hits left out: {result.implausible}, their reset does not "
             "fit the window it closes"
         )
+    if result.estimates:
+        lines.append(
+            "estimated, no published price: "
+            f"{'; '.join(map(str, result.estimates))} (counted in these figures)"
+        )
     if result.unpriced:
         pairs = ", ".join(f"{m} x{n}" for m, n in sorted(result.unpriced.items()))
         lines.append(f"left out, no price: {pairs} (these figures read low)")
@@ -720,6 +754,13 @@ def render(result: Limits, tz: tzinfo | None = None) -> str:
         f"reproducible with {provenance()}",
     ]
     return "\n".join(lines)
+
+
+def _amount(value: float, estimated: float) -> str:
+    """Usage value in dollars, saying how much of it is an estimate."""
+    if estimated < 0.005:
+        return f"${value:,.2f}"
+    return f"${value:,.2f} (${estimated:,.2f} of it estimated)"
 
 
 def _plan_line(result: Limits) -> str:
@@ -850,7 +891,14 @@ def as_dict(result: Limits) -> dict:
     week under the week's ``models``, keyed by the model's name in the
     meter and valued by that model's calls only. ``reset_early`` says a
     weekly window starts at the meter's last reading before its limit was
-    reset early (ADR 0015)."""
+    reset early (ADR 0015).
+
+    ``estimates`` are the calls to models without a published price that
+    these figures count at an older relative's rates, and
+    ``usage_value_estimated`` is their part of a window's ``usage_value``;
+    ``unpriced`` are the calls left out for want of even that, by model
+    (ADR 0025). A window's ``estimated`` is something else: its bounds
+    were inferred from call times."""
 
     by_mix = _lowest_by_mix(result)
 
@@ -902,6 +950,7 @@ def as_dict(result: Limits) -> dict:
             "start": iso(current.start),
             "resets_at": iso(current.end),
             "usage_value": round(current.value, 2),
+            "usage_value_estimated": round(current.value_estimated, 2),
             "percent": None if percent is None else round(percent, 1),
             "percent_of": reference,
             "blocked": current.blocked,
@@ -944,6 +993,16 @@ def as_dict(result: Limits) -> dict:
         "plan": result.plan or None,
         "pace_per_day": round(result.pace_per_day, 2),
         "windows": {"seven_day": week, "five_hour": five},
+        "estimates": [
+            {
+                "model": e.model,
+                "relative": e.relative,
+                "calls": e.calls,
+                "usage_value": round(e.usd, 2),
+            }
+            for e in result.estimates
+        ],
+        "unpriced": dict(sorted(result.unpriced.items())),
         "provenance": asdict(provenance()),
     }
 
@@ -990,8 +1049,9 @@ def _section(result: Limits, kind: str, at) -> list[str]:
                 if lowest
                 else ""
             )
+        value = _amount(window.value, window.value_estimated)
         lines.append(
-            f"{label}: ${window.value:,.2f}{share} since {at(window.start)}{how}; "
+            f"{label}: {value}{share} since {at(window.start)}{how}; "
             f"{state} {at(window.end)} (in {_span(window.end - result.now)})"
         )
     if (
@@ -1037,15 +1097,17 @@ def _section(result: Limits, kind: str, at) -> list[str]:
     if references:
         recent = sorted(references, key=lambda c: c.hit_at, reverse=True)
         listed = ", ".join(
-            f"${c.value:,.2f} ({at(c.hit_at)})" for c in recent[:_SHOWN_HITS]
+            f"{_amount(c.value, c.value_estimated)} ({at(c.hit_at)})"
+            for c in recent[:_SHOWN_HITS]
         )
         more = len(recent) - _SHOWN_HITS
         tail = f", and {more} more" if more > 0 else ""
         lines.append(f"  limit hit{on_plan} at {listed}{tail}")
     for c in mine:
         if c.spans_plans:
+            value = _amount(c.value, c.value_estimated)
             lines.append(
-                f"  also hit at ${c.value:,.2f} ({at(c.hit_at)}), in a window that "
+                f"  also hit at {value} ({at(c.hit_at)}), in a window that "
                 "began on another plan: not a reference"
             )
         elif c.value < _MEASURED:
@@ -1097,7 +1159,8 @@ def _model_line(name: str, window: Window, at) -> str:
         )
     left = max(window.meter_limit - window.value, 0.0)
     return (
-        f"{own}: ${window.value:,.2f} of {name}'s usage value = {share:.0%} of it "
+        f"{own}: {_amount(window.value, window.value_estimated)} of {name}'s "
+        f"usage value = {share:.0%} of it "
         f"by Claude Code's meter ({read}); the meter puts it at about "
         f"${window.meter_limit:,.2f}, ${left:,.2f} left"
     )

@@ -11,7 +11,7 @@ import pytest
 
 from tokencur import cli, ledger, limits, sources
 from tokencur.ingest import claude_code
-from tokencur.records import LimitHit, UsageRecord
+from tokencur.records import LimitHit, MeterReading, UsageRecord
 
 MEXICO_CITY = timezone(timedelta(hours=-6))
 
@@ -421,6 +421,111 @@ def test_unpriced_calls_in_the_windows_shown_are_named():
 
     assert "left out, no price: x-1 x1 (these figures read low)" in out
     assert "x-0" not in out
+
+
+def _new_model(when: str, dollars: float) -> UsageRecord:
+    """A call to a model without a published price, worth ``dollars`` at the
+    rates of Opus 4.8, its nearest older relative. It will never have a
+    price: Opus 5 came after 4.8."""
+    return replace(
+        _call(when, dollars), model="claude-opus-4-9", record_id=f"new:{when}"
+    )
+
+
+def test_a_new_model_counts_in_the_gauge_and_is_labelled_an_estimate():
+    """The day a model becomes the default, nobody has its price yet. Left
+    out, the week read low; now it reads what its older relative's rates
+    say, and says how much of it is that (ADR 0025)."""
+    hits = [_hit("2026-10-14T03:46:00", "seven_day", WEEKLY_RESET)]
+    records = [
+        _call("2026-10-13T12:00:00", 200.0),  # the ceiling hit last week
+        _call("2026-10-14T12:00:00", 50.0),
+        _new_model("2026-10-14T13:00:00", 20.0),
+        _new_model("2026-10-14T14:00:00", 30.0),
+    ]
+    now = _t("2026-10-14T15:00")
+
+    result = limits.limits(records, hits, None, now)
+    out, figures = limits.render(result, tz=UTC), limits.as_dict(result)
+
+    assert "week: $100.00 ($50.00 of it estimated) = 50% of the lowest ceiling" in out
+    assert "5 hours: $100.00 ($50.00 of it estimated) since" in out
+    assert "limit hit at $200.00 (Wed 2026-10-14 03:46 UTC)" in out  # all published
+    assert (
+        "estimated, no published price: claude-opus-4-9 x2 at claude-opus-4-8 rates, "
+        "$50.00 (counted in these figures)"
+    ) in out
+    assert "left out" not in out
+    week = figures["windows"]["seven_day"]
+    assert (week["usage_value"], week["usage_value_estimated"]) == (100.0, 50.0)
+    assert week["percent"] == 50.0
+    assert figures["estimates"] == [
+        {
+            "model": "claude-opus-4-9",
+            "relative": "claude-opus-4-8",
+            "calls": 2,
+            "usage_value": 50.0,
+        }
+    ]
+    assert figures["unpriced"] == {}
+    assert json.loads(json.dumps(figures)) == figures
+
+
+def test_a_ceiling_measured_partly_on_estimates_says_so():
+    hits = [_hit("2026-10-14T03:46:00", "seven_day", WEEKLY_RESET)]
+    records = [
+        _call("2026-10-13T12:00:00", 150.0),
+        _new_model("2026-10-13T13:00:00", 50.0),
+    ]
+
+    now = _t("2026-10-14T15:00")
+    upgraded = {
+        "plans": {
+            "Claude Code": [
+                {"monthly_usd": 20.0, "until": "2026-10-10"},
+                {"monthly_usd": 100.0, "from": "2026-10-10"},
+            ]
+        }
+    }
+
+    one_plan = limits.render(limits.limits(records, hits, None, now), tz=UTC)
+    two_plans = limits.render(limits.limits(records, hits, upgraded, now), tz=UTC)
+
+    amount = "$200.00 ($50.00 of it estimated) (Wed 2026-10-14"
+    assert f"limit hit at {amount}" in one_plan
+    assert f"also hit at {amount}" in two_plans  # its week began on the other plan
+
+
+def test_without_estimates_the_view_and_the_json_say_so():
+    unknown = replace(_call("2026-10-14T12:00:00"), model="x-1")
+    hits = [_hit("2026-10-14T03:46:00", "seven_day", WEEKLY_RESET)]
+    records = [unknown, _call("2026-10-14T12:30:00", 50.0)]
+
+    result = limits.limits(records, hits, None, _t("2026-10-14T15:00"))
+    figures = limits.as_dict(result)
+
+    assert "estimated" not in limits.render(result, tz=UTC)
+    assert figures["estimates"] == []
+    assert figures["unpriced"] == {"x-1": 1}  # so a script knows it reads low
+    assert figures["windows"]["seven_day"]["usage_value_estimated"] == 0.0
+
+
+def test_calls_that_only_the_pace_counts_are_named_too():
+    """The pace covers seven days, more than a week that opened yesterday."""
+    before_the_week = _new_model("2026-10-13T12:00:00", 35.0)
+    unknown = replace(_call("2026-10-13T12:00:00"), model="x-1")
+    reading = MeterReading(
+        "claude-code", "seven_day", "2026-10-14T14:00:00Z", 5.0, "2026-10-21T11:00:00Z"
+    )
+
+    result = limits.limits(
+        [before_the_week, unknown], [], None, _t("2026-10-14T15:00"), readings=[reading]
+    )
+
+    assert result.current["seven_day"].value == 0.0
+    assert result.pace_per_day == pytest.approx(5.0)
+    assert [(e.calls, e.usd) for e in result.estimates] == [(1, 35.0)]
+    assert result.unpriced == {"x-1": 1}
 
 
 def test_plans_read_like_the_observatory_reads_them():

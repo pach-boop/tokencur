@@ -12,15 +12,28 @@ from datetime import date, datetime
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from tokencur import ledger
 from tokencur.focus import FOCUS_COLUMNS, to_focus_rows
 from tokencur.ingest import claude_code, codex
 from tokencur.ingest.identity import fingerprint
-from tokencur.pricing import RATE_CARD, rates_for, record_cost_usd
-from tokencur.records import UsageRecord, in_period, parse_timestamp
+from tokencur.pricing import (
+    RATE_CARD,
+    cost_at,
+    prompt_tier,
+    rates_for,
+    rates_for_call,
+    record_cost_usd,
+    record_day,
+)
+from tokencur.records import (
+    LONG_PROMPT_TOKENS,
+    UsageRecord,
+    in_period,
+    parse_timestamp,
+)
 
 # Correctness, not speed: CI machines vary too much for a deadline.
 PROPERTY = settings(deadline=None, max_examples=150)
@@ -63,6 +76,26 @@ records = st.builds(
     source=st.sampled_from(["claude-code", "codex", "kimi-code"]),
     record_id=st.uuids().map(str),
 )
+
+
+# Calls whose prompts fall on both sides of the length some models are
+# priced by; the counts above almost always land far over it.
+near_the_threshold = st.builds(
+    replace,
+    records,
+    timestamp=st.sampled_from(
+        ["2026-12-01T10:00:00.000Z", "2026-12-01T10:59:59.000Z", "2026-12-02T10:00:00Z"]
+    ),
+    model=st.sampled_from(["claude-haiku-5-5", "claude-haiku-4-5", "claude-opus-5-6"]),
+    price_modifiers=st.sampled_from(["", "batch", "us", "batch+us"]),
+    **{field: st.integers(min_value=0, max_value=60_000) for field in COUNTS},
+)
+
+
+def _price_point(r: UsageRecord) -> tuple:
+    """What a call's price depends on, as ``rates_for_call`` takes it."""
+    long_prompt = r.prompt_tokens > LONG_PROMPT_TOKENS
+    return (r.model, record_day(r), r.price_modifiers, long_prompt)
 
 
 def _moment(value: str) -> datetime:
@@ -111,6 +144,12 @@ def test_every_charge_row_is_internally_consistent(record):
 @given(records, st.integers(min_value=2, max_value=7))
 def test_cost_scales_linearly_with_tokens(record, factor):
     scaled = replace(record, **{f: getattr(record, f) * factor for f in COUNTS})
+    # Linear at one price; a longer prompt can pay another one.
+    model, day, _, long_prompt = _price_point(record)
+    assume(
+        prompt_tier(model, day, long_prompt)
+        == prompt_tier(model, day, scaled.prompt_tokens > LONG_PROMPT_TOKENS)
+    )
     cost = record_cost_usd(record)
 
     if cost is None:
@@ -119,6 +158,45 @@ def test_cost_scales_linearly_with_tokens(record, factor):
         assert record_cost_usd(scaled) == pytest.approx(
             factor * cost, rel=1e-9, abs=1e-12
         )
+
+
+@PROPERTY
+@given(st.lists(near_the_threshold, max_size=30))
+def test_a_sku_price_id_names_one_price(history):
+    """FOCUS: a SkuPriceId has "one and only one" ListUnitPrice for a
+    provider, currency and charge period, and one SkuPriceDetails."""
+    prices: dict[tuple, tuple] = {}
+    for row in to_focus_rows(history):
+        key = (
+            row["ServiceProviderName"],
+            row["SkuPriceId"],
+            row["ChargePeriodStart"],
+        )
+        price = (row["ListUnitPrice"], row["SkuPriceDetails"])
+        assert prices.setdefault(key, price) == price
+
+
+@PROPERTY
+@given(st.lists(near_the_threshold, max_size=30))
+def test_calls_that_share_a_price_can_be_valued_as_one_sum(history):
+    """A rollup can keep the token sums of calls alike in model, day,
+    request options and whether the prompt was long: nothing else sets
+    their price."""
+    sums: dict[tuple, UsageRecord] = {}
+    for r in history:
+        key = _price_point(r)
+        kept = sums.get(key)
+        sums[key] = (
+            r
+            if kept is None
+            else replace(kept, **{f: getattr(kept, f) + getattr(r, f) for f in COUNTS})
+        )
+
+    by_sum = sum(cost_at(rates_for_call(*key), total) for key, total in sums.items())
+
+    assert by_sum == pytest.approx(
+        sum(record_cost_usd(r) for r in history), rel=1e-9, abs=1e-12
+    )
 
 
 @PROPERTY
