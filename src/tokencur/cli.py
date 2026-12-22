@@ -612,12 +612,12 @@ def _budget(args: argparse.Namespace) -> int:
         source = home_relative(path.absolute())
     if args.watch:
         return _budget_watch(chosen, args)
-    usage = budgets.load_usage(chosen)
-    if usage.extent(budgets.Scope()) is None:
-        _fail(_NOTHING)
-        return 1
-    now = datetime.now(UTC)
-    statuses = budgets.measure(chosen, usage, now)
+    with budgets.load_usage(chosen) as usage:
+        if usage.extent(budgets.Scope()) is None:
+            _fail(_NOTHING)
+            return 1
+        now = datetime.now(UTC)
+        statuses = budgets.measure(chosen, usage, now)
     if args.session is not None and not statuses[0].matched:
         _fail(f"no call on record of a session that starts with {args.session!r}")
         return 1

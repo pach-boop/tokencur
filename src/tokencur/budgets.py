@@ -24,8 +24,10 @@ import json
 import math
 import os
 import re
+import sqlite3
 from bisect import bisect_left
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from functools import lru_cache
@@ -44,7 +46,7 @@ from tokencur.pricing import (
     value_or_estimate,
 )
 from tokencur.records import LimitHit, MeterReading, UsageRecord, parse_timestamp
-from tokencur.sources import load_records
+from tokencur.sources import update_ledger
 from tokencur.terminal import table
 
 #: A budget's periods. ``session`` gives every session the amount, from its
@@ -58,6 +60,7 @@ ALERTS = (0.7, 0.9)
 #: none is but some calls have no price. 1 is an error and 2 bad arguments.
 CROSSED, BLIND = 3, 4
 
+_WEEK = timedelta(days=7)
 #: A session is at work when it called this recently: the ones a budget per
 #: session lists, and the ones an alert concerns.
 _AT_WORK = timedelta(hours=1)
@@ -304,6 +307,25 @@ class Usage(Protocol):
         calls the scope covers; None when none is open."""
 
 
+def _added_up(records: Iterable[UsageRecord]) -> Spent:
+    """What ``records`` come to: single calls, or sums of them by hour."""
+    usd, calls = 0.0, 0
+    estimates: list[Estimate] = []
+    unpriced: dict[str, int] = {}
+    for record in records:
+        calls += record.calls
+        worth = value_of(record)
+        if worth is None:
+            unpriced[record.model] = unpriced.get(record.model, 0) + record.calls
+            continue
+        usd += worth.usd
+        if worth.relative:
+            estimates.append(
+                Estimate(record.model, worth.relative, record.calls, worth.usd)
+            )
+    return Spent(usd, calls, tuple(add_up(estimates)), unpriced)
+
+
 _Call = tuple[datetime, UsageRecord]
 
 
@@ -337,20 +359,7 @@ class RecordsUsage:
         return [call for call in calls[lo:hi] if scope.covers(call[1])]
 
     def spent(self, scope: Scope, start: datetime, end: datetime) -> Spent:
-        usd = 0.0
-        estimates: list[Estimate] = []
-        unpriced: dict[str, int] = {}
-        calls = self._in(scope, start, end)
-        for _, record in calls:
-            worth = value_of(record)
-            if worth is None:
-                unpriced[record.model] = unpriced.get(record.model, 0) + 1
-                continue
-            usd += worth.usd
-            if worth.relative:
-                one = Estimate(record.model, worth.relative, 1, worth.usd)
-                estimates.append(one)
-        return Spent(usd, len(calls), tuple(add_up(estimates)), unpriced)
+        return _added_up(record for _, record in self._in(scope, start, end))
 
     def extent(self, scope: Scope) -> Extent | None:
         calls = self._in(scope)
@@ -369,39 +378,130 @@ class RecordsUsage:
         self, scope: Scope, now: datetime
     ) -> tuple[datetime, datetime] | None:
         # `limits` looks back two days at most to place this window.
-        recent = [r for _, r in self._in(Scope(), now - timedelta(days=7), now)]
-        agents = {r.source for r in recent if scope.covers(r)}
-        window = None
-        if "claude-code" in agents:
-            found = limits.limits(
-                recent, self._hits, None, now, readings=self._readings
-            )
-            window = found.current["five_hour"]
-        if window is None:
-            # `limits` places Claude Code's window only. Another agent's calls
-            # open one by the same rule, or its budget would never count.
-            others = agents - {"claude-code"}
-            calls = [
-                replace(r, source="claude-code") for r in recent if r.source in others
-            ]
-            window = limits.limits(calls, [], None, now).current["five_hour"]
-        return None if window is None else (window.start, window.end)
+        recent = [r for _, r in self._in(Scope(), now - _WEEK, now)]
+        return _open_window(
+            {r.source for _, r in self._in(scope, now - _WEEK, now)},
+            recent,
+            lambda agent: (r for r in recent if r.source == agent),
+            self._hits,
+            self._readings,
+            now,
+        )
 
 
-def load_usage(budgets: Iterable[Budget]) -> Usage:
+class LedgerUsage:
+    """``Usage`` as the ledger that ``conn`` has open holds it, at the cost of
+    the calls asked about and not of the whole history (ADR 0024).
+
+    A session's calls are found by its id, a directory's by looking at each
+    call of the span, and those of a model, or all of them, come added up by
+    hour. The figures are those of ``RecordsUsage``, which defines them.
+    """
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        hits: Sequence[LimitHit] = (),
+        readings: Sequence[MeterReading] = (),
+    ) -> None:
+        ledger.begin_reading(conn)
+        conn.create_function("ran_in", 2, _ran_in, deterministic=True)
+        conn.create_function("in_family", 2, _in_family, deterministic=True)
+        self._conn, self._hits, self._readings = conn, list(hits), readings
+
+    def _which(self, scope: Scope) -> ledger.Which:
+        """``scope.covers``, as the ledger is asked it."""
+        conditions, values = ["1"], []
+        if scope.session:
+            whole = ledger.Which("session_id = ?", (scope.session,), by_hour=False)
+            if ledger.first_and_last(self._conn, whole):
+                conditions.append(whole.condition)
+                values.append(scope.session)
+            else:
+                conditions.append("session_id >= ? AND session_id < ?")
+                values += [scope.session, scope.session + "\U0010ffff"]
+        if scope.directory:
+            conditions.append("ran_in(cwd, ?)")
+            values.append(scope.directory)
+        if scope.model:
+            conditions.append("in_family(model, ?)")
+            values.append(scope.model)
+        by_hour = not (scope.session or scope.directory)
+        return ledger.Which(" AND ".join(conditions), tuple(values), by_hour)
+
+    def spent(self, scope: Scope, start: datetime, end: datetime) -> Spent:
+        return _added_up(ledger.added_up(self._conn, self._which(scope), start, end))
+
+    def extent(self, scope: Scope) -> Extent | None:
+        which = self._which(scope)
+        span = ledger.first_and_last(self._conn, which)
+        if span is None:
+            return None
+        first, last = span
+        return Extent(first, ledger.longest_prompt(self._conn, which, last - _RECENT))
+
+    def sessions(self, scope: Scope, since: datetime | None) -> list[str]:
+        return ledger.sessions(self._conn, self._which(scope), since)
+
+    def five_hours(
+        self, scope: Scope, now: datetime
+    ) -> tuple[datetime, datetime] | None:
+        since = now - _WEEK
+        recent = ledger.added_up(self._conn, self._which(scope), since, now)
+        return _open_window(
+            {each.source for each in recent},
+            limits.LedgerUsage(self._conn),
+            lambda agent: ledger.calls_between(self._conn, agent, since, now),
+            self._hits,
+            self._readings,
+            now,
+        )
+
+
+def _open_window(
+    agents: set[str],
+    claude_codes: list[UsageRecord] | limits.Usage,
+    calls_of: Callable[[str], Iterable[UsageRecord]],
+    hits: list[LimitHit],
+    readings: Sequence[MeterReading],
+    now: datetime,
+) -> tuple[datetime, datetime] | None:
+    """The five-hour window ``now`` is in on the plan of one of ``agents``,
+    Claude Code's first."""
+    window = None
+    if "claude-code" in agents:
+        found = limits.limits(claude_codes, hits, None, now, readings=readings)
+        window = found.current["five_hour"]
+    if window is None:
+        # `limits` places Claude Code's window only. Another agent's calls
+        # open one by the same rule, or its budget would never count.
+        calls = [
+            replace(call, source="claude-code")
+            for agent in agents - {"claude-code"}
+            for call in calls_of(agent)
+        ]
+        window = limits.limits(calls, [], None, now).current["five_hour"]
+    return None if window is None else (window.start, window.end)
+
+
+@contextmanager
+def load_usage(budgets: Iterable[Budget]) -> Iterator[Usage]:
     """The usage ``budgets`` are measured on, the logs' latest calls taken
-    in: the one place that picks an implementation of ``Usage``.
+    in: the one place that picks an implementation of ``Usage``. It reads the
+    ledger, as it was then, until the ``with`` it is used in ends.
 
     A five-hour budget also takes in Claude Code's own meter, which says
-    where its window falls. Limit hits are the ones `tokencur limits` left in
-    the ledger: looking for new ones would take a third longer, and a window
-    falls in the same place without its hit.
+    where its window falls. The limit hits came in with the logs.
     """
-    records = load_records()
-    if not any(budget.period == "5h" for budget in budgets):
-        return RecordsUsage(records)
-    ledger.record_meter_readings(claude_code.meter_readings())
-    return RecordsUsage(records, ledger.read_limit_hits(), ledger.read_meter_readings())
+    if not update_ledger():
+        yield RecordsUsage([])
+        return
+    hits, readings = [], []
+    if any(budget.period == "5h" for budget in budgets):
+        ledger.record_meter_readings(claude_code.meter_readings())
+        hits, readings = ledger.read_limit_hits(), ledger.read_meter_readings()
+    with closing(ledger.connect(ledger.default_path())) as conn:
+        yield LedgerUsage(conn, hits, readings)
 
 
 # Measuring

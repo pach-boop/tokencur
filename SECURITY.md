@@ -66,8 +66,8 @@
   (honours `$XDG_DATA_HOME`, or `$TOKENCUR_LEDGER`), created readable by
   its owner only (`0600`, directory `0700`). Before a schema upgrade it
   copies the ledger next to itself as `<name>.schema-<N>.bak`, also
-  `0600`. CI runs you import, the plan limit hits `tokencur limits` finds
-  and the usage meter readings it or `tokencur budget` finds are kept there
+  `0600`. CI runs you import, the plan limit hits in the logs and the usage
+  meter readings `tokencur limits` or `tokencur budget` finds are kept there
   too. So that a run reads only the logs that changed, it also holds each
   log file's path, size and modification time, 64-bit hashes of the message,
   session and call ids that tie one file to another, and whether each of its

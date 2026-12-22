@@ -12,10 +12,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
   36 MB instead of 2.4 s and 395 MB, and one after two hours of work 0.46 s
   instead of 2.9. Every command now takes in only the logs that changed and the
   ones they share a call or a session with, and the ledger keeps its calls
-  added up by hour for `limits` and `report`. Every figure is the same as
-  before.
+  added up by hour for `limits`, `report` and `budget`. Every figure is the
+  same as before.
 - **The ledger moves to schema 11**, after the usual backup copy, on the first
-  run. tokencur 0.17.1 and older refuse a ledger of that schema: if you run
+  run. tokencur 0.18.0 and older refuse a ledger of that schema: if you run
   tokencur from more than one place, upgrade them together.
 - **An upgrade reads the logs again only when what it takes from them
   changed.** The scan cache was discarded with any edit to the code that reads

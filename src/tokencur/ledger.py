@@ -41,7 +41,7 @@ import sqlite3
 import sys
 from collections.abc import Iterable
 from contextlib import closing
-from dataclasses import asdict, fields, replace
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -439,31 +439,124 @@ def sums_between(
 ) -> list[UsageSum]:
     """The calls of ``source`` in ``[start, end)``, a part of one hour,
     added up from the calls themselves."""
-    rows = conn.execute(_ADD_UP.format(_IN_THE_HOUR), _in_the_hour(source, start, end))
+    rows = conn.execute(_ADD_UP.format(_BETWEEN), _between(source, start, end))
     return [_usage_sum(start, row) for _, *row in rows]
 
 
 def calls_between(
     conn: sqlite3.Connection, source: str, start: datetime, end: datetime
 ) -> list[UsageRecord]:
-    """The calls of ``source`` in ``[start, end)``, one hour or a part of
-    it, oldest first."""
+    """The calls of ``source`` in ``[start, end)``, oldest first."""
     rows = conn.execute(
-        f"SELECT {', '.join(_FIELDS)} FROM usage WHERE {_IN_THE_HOUR} "
+        f"SELECT {', '.join(_FIELDS)} FROM usage WHERE {_BETWEEN} "
         "ORDER BY moment, record_id",
-        _in_the_hour(source, start, end),
+        _between(source, start, end),
     )
     return [_usage_record(row) for row in rows]
 
 
 # The plus keeps SQLite from choosing the source, which is most of the
-# table, over the hour.
-_IN_THE_HOUR = "hour = ? AND +source = ? AND moment >= ? AND moment < ?"
+# table, over the hours.
+_SPAN = "hour >= ? AND hour <= ? AND moment >= ? AND moment < ?"
+_BETWEEN = f"{_SPAN} AND +source = ?"
 
 
-def _in_the_hour(source: str, start: datetime, end: datetime) -> tuple:
-    first = moment_of(start)
-    return _hour(first), source, first, moment_of(end)
+def _span(first: int, after: int) -> tuple:
+    return _hour(first), _hour(after - 1), first, after
+
+
+def _between(source: str, start: datetime, end: datetime) -> tuple:
+    return *_span(moment_of(start), moment_of(end)), source
+
+
+@dataclass(frozen=True)
+class Which:
+    """Some of the calls on record, of any source: the dated ones that meet
+    ``condition``, SQL on the fields of a ``UsageRecord`` with ``values`` for
+    its marks. ``by_hour`` when it asks about the model alone, which the
+    hourly rollup can tell as well."""
+
+    condition: str
+    values: tuple[str, ...]
+    by_hour: bool
+
+
+def added_up(
+    conn: sqlite3.Connection, which: Which, start: datetime, end: datetime
+) -> list[UsageSum]:
+    """The calls of ``which`` in ``[start, end)``, added up by hour: whole
+    hours from the rollup when it can tell them, the rest from the calls."""
+    first, after = moment_of(start), moment_of(end)
+    whole = range(-(-first // _HOUR_US), after // _HOUR_US)
+    rows: list[tuple] = []
+    from_calls = [(first, after)]
+    if which.by_hour and whole:
+        rows += conn.execute(
+            f"{_HOURLY} WHERE hour >= ? AND hour < ? AND {which.condition}",
+            (whole.start, whole.stop, *which.values),
+        )
+        from_calls = [
+            (first, whole.start * _HOUR_US),
+            (whole.stop * _HOUR_US, after),
+        ]
+    for a, b in from_calls:
+        rows += conn.execute(
+            _ADD_UP.format(f"{_SPAN} AND {which.condition}"),
+            (*_span(a, b), *which.values),
+        )
+    return [_usage_sum(_hour_start(hour), row) for hour, *row in rows]
+
+
+def first_and_last(
+    conn: sqlite3.Connection, which: Which
+) -> tuple[datetime, datetime] | None:
+    """When the first and the last of the calls of ``which`` were made."""
+    hours = conn.execute(
+        "SELECT MIN(hour), MAX(hour) "
+        f"FROM {'usage_hourly' if which.by_hour else 'usage'} WHERE {which.condition}",
+        which.values,
+    ).fetchone()
+    first, last = conn.execute(
+        "SELECT MIN(moment), MAX(moment) FROM usage "
+        f"WHERE hour IN (?, ?) AND {which.condition}",
+        (*hours, *which.values),
+    ).fetchone()
+    if first is None:
+        return None
+    return (
+        _EPOCH + timedelta(microseconds=first),
+        _EPOCH + timedelta(microseconds=last),
+    )
+
+
+def longest_prompt(conn: sqlite3.Connection, which: Which, since: datetime) -> int:
+    """The tokens in the longest prompt of ``which`` since a moment."""
+    first = moment_of(since)
+    [longest] = conn.execute(
+        f"SELECT MAX({_PROMPT}) FROM usage "
+        f"WHERE hour >= ? AND moment >= ? AND {which.condition}",
+        (_hour(first), first, *which.values),
+    ).fetchone()
+    return longest or 0
+
+
+def sessions(
+    conn: sqlite3.Connection, which: Which, since: datetime | None
+) -> list[str]:
+    """The ids of the sessions with a call of ``which`` since a moment (None:
+    ever), the last to call first."""
+    dated = "moment IS NOT NULL"
+    values: list = [*which.values]
+    if since is not None:
+        first = moment_of(since)
+        dated, values = "hour >= ? AND moment >= ?", [_hour(first), first, *values]
+    rows = conn.execute(
+        f"SELECT session_id FROM usage WHERE {dated} AND session_id != '' "
+        f"AND {which.condition} "
+        "ORDER BY moment DESC, timestamp DESC, source DESC, record_id DESC",
+        values,
+    )
+    return [*dict.fromkeys(session for (session,) in rows)]
 
 
 def _hour_start(hour: int | None) -> datetime | None:
@@ -500,7 +593,10 @@ def roll_up(conn: sqlite3.Connection) -> None:
 def begin_reading(conn: sqlite3.Connection) -> None:
     """Start a transaction that reads the ledger as it is now, whatever other
     runs write meanwhile, with the hourly rollup up to date. A scan leaves it
-    so; what something else has written since is added up here."""
+    so; what something else has written since is added up here. A connection
+    that is reading already goes on with what it reads."""
+    if conn.in_transaction:
+        return
     conn.execute("BEGIN")
     while touched_sources(conn):
         conn.rollback()

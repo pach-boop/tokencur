@@ -198,11 +198,12 @@ synthetic metadata-only logs (Python 3.13, Intel i7-1355U, Linux):
 
 Reproduce with `python scripts/benchmark.py --messages 1000000 --files 2000`.
 
-`limits` and `report` need only the sums by hour. The other commands look at
-single calls and hold the full history in memory, so they grow with it. The
-FOCUS export is the slowest, at about 15 µs per row. That suits one developer's
-logs. A team-scale pipeline would stream from the ledger in batches and write
-Parquet or DuckDB instead of one CSV; that is not built yet.
+`limits`, `report` and `budget` read the sums by hour and the few calls they
+need. The other commands look at every call and hold the full history in
+memory, so they grow with it. The FOCUS export is the slowest, at about 15 µs
+per row. That suits one developer's logs. A team-scale pipeline would stream
+from the ledger in batches and write Parquet or DuckDB instead of one CSV; that
+is not built yet.
 
 ## Ledger
 

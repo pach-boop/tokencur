@@ -94,9 +94,11 @@ up in SQLite, 87 one by one in Python.
 calls and the first call between two moments, for every model or some.
 `_Timeline` answers from records in memory, and defines the figures;
 `LedgerUsage` takes whole hours from the sums and the rest from the calls.
-`report` reads the same sums. `export`, `outcomes`, `recommend`, the
-observatory and the dashboard need each call and still load them all, now
-over this scan.
+`report` reads the same sums. `budget` has an interface of its own (ADR 0026),
+and a reader of this kind behind it: a session's calls are found by an index,
+and a directory's by looking at each call of the period. `export`, `outcomes`,
+`recommend`, the observatory and the dashboard need each call and still load
+them all, now over this scan.
 
 **Several runs can be at it at once.** The files that changed are read before
 the ledger is locked, and the rest is one transaction. A run that finds the
@@ -117,14 +119,15 @@ was unreadable, and to move it aside.
   after a timestamp was edited by hand.
 - Eleven scenarios, one for each way a change reaches another file, pass, and
   fail when only the changed files are joined.
-- Another property test asks both sides of `Usage`, and then `limits` and
-  `report`, the same questions on random histories: equal to one part in 1e9.
-- Of 84 faults put in the new code one at a time, 80 made a test fail. The
-  other four change no figure.
-- On a frozen copy of the maintainer's logs and ledger, and twice more after
-  hours of real use, every row, limit hit and meter reading, `limits --json`
-  and `report` were the same as with the code before, byte for byte. So were
-  `recommend`, `budget` and a FOCUS export of 586 MB.
+- Another property test asks both sides of `Usage`, and then `limits`,
+  `report` and `budget`, the same questions on random histories: equal to one
+  part in 1e9.
+- Of 122 faults put in the new code one at a time, the tests notice 117. The
+  other five change no figure.
+- On a frozen copy of the maintainer's logs and ledger, and four more times as
+  hours of real use were added to it, every row, limit hit and meter reading,
+  `limits --json` and `report` were the same as with the code before, byte for
+  byte. So were `recommend`, `outcomes`, `budget` and a FOCUS export of 586 MB.
 
 Those tests also showed a figure that was wrong before. When the meter moved
 while no usage was logged here, `limits` could draw its line (ADR 0015)

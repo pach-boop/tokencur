@@ -1,11 +1,11 @@
-"""``limits`` and ``report`` on the ledger's calls added up by hour (ADR
-0024) say what they say from every call: the first is how they are read, the
-second how they are defined."""
+"""``limits``, ``report`` and ``budget`` on the ledger's calls added up by hour
+(ADR 0024) say what they say from every call: the first is how they are read,
+the second how they are defined."""
 
 import re
 import tempfile
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
@@ -15,7 +15,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from tokencur import ledger, limits
+from tokencur import budgets, ledger, limits
+from tokencur.budgets import Budget, Scope
 from tokencur.records import LimitHit, MeterReading, UsageRecord
 from tokencur.report import summarize
 
@@ -228,3 +229,62 @@ def test_a_report_is_the_same_from_the_ledger_as_from_every_call(random):
         assert float(one.replace(",", "")) == pytest.approx(
             float(other.replace(",", "")), abs=0.0101
         )
+
+
+#: Ids that start the same, one of them all of another, and a call with none.
+SESSIONS = ["aaaa1111", "aaaa2222", "aaaa22223333", "bbbb1111", ""]
+DIRECTORIES = ["/work/app", "/work/app/sub", "/work/apple", "/elsewhere", ""]
+
+
+def _budgets(random: Random) -> list[Budget]:
+    def maybe(chance: float, values: list[str]) -> str:
+        return random.choice(values) if random.random() < chance else ""
+
+    return [
+        Budget(
+            f"b{i}",
+            random.choice(budgets.PERIODS),
+            random.choice([0.1, 1, 10, 300]),
+            Scope(
+                maybe(0.3, ["aaaa", "aaaa2222", "bbbb1111", "zzzz"]),
+                maybe(0.3, ["/work/app", "/work", "/nowhere"]),
+                maybe(0.4, ["opus", "fable", "opus 4.9", "someone-elses-model"]),
+            ),
+            context=random.choice([None, 1000, 200_000]),
+        )
+        for i in range(5)
+    ]
+
+
+@settings(max_examples=250, deadline=None)
+@given(SCENARIOS)
+def test_budgets_are_the_same_from_the_ledger_as_from_every_call(random):
+    now = random.choice(NOWS)
+    agents = random.choice([["claude-code"], ["claude-code", "codex", "kimi-code"]])
+    calls = [
+        replace(
+            call,
+            session_id=random.choice(SESSIONS),
+            cwd=random.choice(DIRECTORIES),
+            source=random.choice(agents),
+        )
+        for call in _calls(random, now)
+    ]
+    hits, readings = _limit_logs(random, now, calls)
+    chosen = _budgets(random)
+    tz = random.choice(
+        [UTC, timezone(timedelta(hours=-6)), timezone(timedelta(hours=5.5))]
+    )
+
+    with tempfile.TemporaryDirectory() as home:
+        path = Path(home) / "ledger.sqlite3"
+        ledger.record(calls, path)
+        with closing(ledger.connect(path)) as conn:
+            usage = budgets.LedgerUsage(conn, hits, readings)
+            by_hour = budgets.measure(chosen, usage, now, tz)
+        by_call = budgets.RecordsUsage(ledger.read(path), hits, readings)
+
+    for one, other in zip(
+        by_hour, budgets.measure(chosen, by_call, now, tz), strict=True
+    ):
+        assert _same(asdict(one), asdict(other)), one.budget
