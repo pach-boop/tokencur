@@ -35,7 +35,7 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match tokencur.__version__ $version"
             exit 1
           fi
-      - run: pip install build==1.6.1 twine==7.0.0
+      - run: pip install --require-hashes -r .github/requirements/build.txt
       - run: python -m build
       - run: twine check --strict dist/*
       # The pricing snapshot is a dataset in its own right: published and
